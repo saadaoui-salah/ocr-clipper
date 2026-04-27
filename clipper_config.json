@@ -7,7 +7,7 @@
     "confidenceThreshold": 0.7,
     "scanInterval": 1,
     "preKillBuffer": 5,
-    "startFrame":4000,
+    "startFrame":22000,
     "endFrame":0,
     "postKillBuffer": 3,
     "debugMode": false,
@@ -39,7 +39,7 @@
       "keywords": [
         "enemy downed"
       ],
-      "minConf": 0.4,
+      "minConf": 0.3,
       "zone": "top_right",
       "scoreWeight": 0.9,
       "expanded": false

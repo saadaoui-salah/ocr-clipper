@@ -35,6 +35,7 @@ from colorful_logs import (
     log_kill_event, log_batch_info
 )
 from vertical_video_converter import VerticalVideoConverter
+from buffer_uploader import BufferUploader
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +196,7 @@ class DebugVisualizer:
                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2)
         
         # Add timestamp and frame info
-        info_text = f"Time: {timestamp:.2f}s | Detections: {len(detections)} | Kills: {len(kill_events) if kill_events else 0}"
+        info_text = f"Time: {self.format_mmss(timestamp)}s | Detections: {len(detections)} | Kills: {len(kill_events) if kill_events else 0}"
         cv2.putText(debug_frame, info_text, (10, 30),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         
@@ -262,7 +263,7 @@ class DebugVisualizer:
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         
         # Add timestamp
-        cv2.putText(grid, f"OCR Variants - Time: {timestamp:.2f}s", (10, 25),
+        cv2.putText(grid, f"OCR Variants - Time: {self.format_mmss(timestamp)}s", (10, 25),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
         
         return grid
@@ -815,6 +816,7 @@ class ValidationChain:
     def reset(self):
         self.current_step = self.first_step
         self.score = 0        
+        self.start_time = None
     
         
 class TemporalDeduplicator:
@@ -1025,8 +1027,18 @@ class FullScreenOCRKillDetector(UtilsCheck):
         self.skip_until = 0
         self.video_path = None
         self.validation_chain = ValidationChain()
+        self.buffer_uploader = None
         
         self._initialize_ocr()
+        self._init_buffer_uploader()
+
+    def format_mmss(self, timestamp: float) -> str:
+        minutes = int(timestamp // 60)
+        seconds = int(timestamp % 60)
+        return f"{minutes:02d}:{seconds:02d}"
+    
+    def _init_buffer_uploader(self):
+        self.buffer_uploader = BufferUploader()
     
     def _initialize_ocr(self):
         """Initialize OCR engine with GPU support."""
@@ -1107,7 +1119,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
         if not self.motion_filter.should_process_frame(frame):
             log_info(
                 logger,
-                f"Skipping frame at {timestamp:.2f}s due to low motion",
+                f"Skipping frame at {self.format_mmss(timestamp)} due to low motion",
                 Colors.DIM
             )
             return []
@@ -1129,8 +1141,8 @@ class FullScreenOCRKillDetector(UtilsCheck):
 
             log_info(
                 logger,
-                f"Frame @ {timestamp:.2f}s | zones={len(priority_zones)} | "
-                f"motion_zones={sum(motion_map.values())} | skip_until={self.skip_until:.2f}",
+                f"Frame @ {self.format_mmss(timestamp)} | zones={len(priority_zones)} | "
+                f"motion_zones={sum(motion_map.values())} | skip_until={self.format_mmss(self.skip_until)}",
                 Colors.CYAN
             )
 
@@ -1185,7 +1197,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
                         end_ts = self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
 
                         # prevent multi-save spam
-                        if timestamp - self.last_saved_time > 2:
+                        if self.last_saved_time and timestamp - self.last_saved_time > 2:
 
                             self._save_clip(start_ts, end_ts)
                             self.last_saved_time = end_ts
@@ -1193,7 +1205,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
                             self.validation_chain.reset()
 
                             logger.info(
-                                f"{COLOR_MAGENTA}Kill confirmed at {timestamp:.2f}s{COLOR_RESET}"
+                                f"{COLOR_MAGENTA}Kill confirmed at {self.format_mmss(timestamp)}{COLOR_RESET}"
                             )
 
             # -------------------------
@@ -1242,13 +1254,13 @@ class FullScreenOCRKillDetector(UtilsCheck):
             if kill_events:
                 log_info(
                     logger,
-                    f"Frame {timestamp:.2f}s → {len(kill_events)} kill(s) | OCR={len(ocr_detections)}",
+                    f"Frame {self.format_mmss(timestamp)}s → {len(kill_events)} kill(s) | OCR={len(ocr_detections)}",
                     Colors.BRIGHT_YELLOW
                 )
             else:
                 log_info(
                     logger,
-                    f"Frame {timestamp:.2f}s → OCR={len(ocr_detections)} | no kills",
+                    f"Frame {self.format_mmss(timestamp)}s → OCR={len(ocr_detections)} | no kills",
                     Colors.DIM
                 )
 
@@ -1257,7 +1269,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
         except Exception as e:
             log_error(
                 logger,
-                f"Error analyzing frame at {timestamp:.2f}s",
+                f"Error analyzing frame at {self.format_mmss(timestamp)}s",
                 str(e)
             )
             return []
@@ -1272,7 +1284,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
         log_info(
             logger,
             f"Analyzing batch of {len(frames_data)} frames "
-            f"from {frames_data[0][1]:.2f}s to {frames_data[-1][1]:.2f}s",
+            f"from {self.format_mmss(frames_data[0][1])} to {self.format_mmss(frames_data[-1][1])}",
             Colors.CYAN
         )
 
@@ -1326,6 +1338,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
                 # -------------------------
                 # PROCESS DETECTIONS
                 # -------------------------
+                self.last_saved_time = None
                 for detection in ocr_detections:
 
                     # 🔴 GLOBAL DEDUP (required)
@@ -1358,12 +1371,11 @@ class FullScreenOCRKillDetector(UtilsCheck):
                         )
 
                         # global cooldown (no duplicate clips)
-                        if timestamp - self.last_saved_time > 2:
 
-                            self._save_clip(start_ts, end_ts)
-                            self.last_saved_time = end_ts
+                        self._save_clip(start_ts, end_ts)
+                        self.last_saved_time = end_ts
 
-                            self.validation_chain.reset()
+                        self.validation_chain.reset()
 
                 # -------------------------
                 # DEBUG VISUALIZATION
@@ -1398,7 +1410,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
             except Exception as e:
                 log_error(
                     logger,
-                    f"Error analyzing frame in batch at {timestamp:.2f}s",
+                    f"Error analyzing frame in batch at {self.format_mmss(timestamp)}s",
                     str(e)
                 )
                 continue
@@ -1413,7 +1425,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
     
     def _deduplicate_batch_events(self, batch_events: List[KillEvent], 
                                    existing_events: List[KillEvent], 
-                                   time_threshold: float = 0.5) -> List[KillEvent]:
+                                   time_threshold: float = 1.5) -> List[KillEvent]:
         """
         Deduplicate events within batch and against existing events.
         
@@ -1436,10 +1448,12 @@ class FullScreenOCRKillDetector(UtilsCheck):
             # Check against existing events
             for existing in existing_events:
                 time_diff = abs(event.timestamp - existing.timestamp)
+                text_match = event.detected_text.lower() == existing.detected_text.lower()
                 
-                # Consider as duplicate if within time threshold and similar kill type
+                # Consider as duplicate if within time threshold and similar kill type and text
                 if (time_diff < time_threshold and 
-                    event.kill_type == existing.kill_type):
+                    event.kill_type == existing.kill_type and
+                    text_match):
                     is_duplicate = True
                     break
             
@@ -1447,9 +1461,11 @@ class FullScreenOCRKillDetector(UtilsCheck):
                 # Check against other events in this batch
                 for unique in unique_events:
                     time_diff = abs(event.timestamp - unique.timestamp)
+                    text_match = event.detected_text.lower() == unique.detected_text.lower()
                     
                     if (time_diff < time_threshold and 
-                        event.kill_type == unique.kill_type):
+                        event.kill_type == unique.kill_type and
+                        text_match):
                         is_duplicate = True
                         break
             
@@ -1493,6 +1509,8 @@ class FullScreenOCRKillDetector(UtilsCheck):
         ]
         
         try:
+            if os.path.exists(output_path):
+                return
             result = subprocess.run(cmd, check=True, capture_output=True, text=True)
             logger.info(f"Saved clip: {output_path}")
             self.editor.convert(output_path, output_path.replace(".mp4", "_converted.mp4"))
@@ -1667,7 +1685,10 @@ class FullScreenOCRKillDetector(UtilsCheck):
             if frame_skip is None:
                 frame_skip = max(1, int(fps / DETECTION_FPS))  # 10 frames per second
             
-            total_frames = stream.frames or int(container.duration / av.time_base * fps)
+            total_frames = stream.frames
+            if not total_frames or total_frames <= 0:
+                dur_sec = float(container.duration * av.time_base)
+                total_frames = max(1, int(dur_sec * fps))
             
             logger.info(
                 f"Video: {Colors.GREEN}{fps:.1f} fps{Colors.RESET} | "
@@ -1741,12 +1762,15 @@ class FullScreenOCRKillDetector(UtilsCheck):
                         frames_target = end_frame if end_frame is not None else total_frames
                         frames_left = max(0, frames_target - frame_count) if frames_target else 0
                         percent = (processed_count / frames_target * 100) if frames_target else 0
+                        time_left_sec = (frames_left / fps) if fps > 0 else 0
+                        time_left_mmss = self.format_mmss(time_left_sec)
+                        current_time_mmss = self.format_mmss(frame_count / fps) if fps > 0 else "00:00"
                         
                         logger.info(
                             f"{Colors.CYAN}[Progress]{Colors.RESET} "
-                            f"Frames: {Colors.BLUE}{processed_count:6d}{Colors.RESET}/{Colors.BLUE}{frames_target}{Colors.RESET} | "
+                            f"Time: {Colors.BLUE}{current_time_mmss}{Colors.RESET} | "
                             f"Kills: {Colors.BRIGHT_YELLOW}{len(all_events):3d}{Colors.RESET} | "
-                            f"Left: {Colors.ORANGE}{frames_left:6d}{Colors.RESET} | "
+                            f"Left: {Colors.ORANGE}{time_left_mmss}{Colors.RESET} | "
                             f"Progress: {percent:5.1f}%"
                         )
                 

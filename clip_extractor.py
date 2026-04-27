@@ -82,7 +82,7 @@ class ClipExtractor:
                         "path": clip_path,
                         "timestamp": event.timestamp,
                         "confidence": event.confidence,
-                        "detection_type": event.detection_type,
+                        "detection_type": event.details,
                         "details": event.details,
                         "file_size": os.path.getsize(clip_path),
                     }
