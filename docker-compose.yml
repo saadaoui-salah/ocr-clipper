@@ -1,0 +1,27 @@
+version: '3.8'
+
+services:
+  clipper:
+    build: .
+    container_name: clipper-ai
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./clips:/app/clips
+      - ./downloads:/app/downloads
+      - ./debug_ocr:/app/debug_ocr
+      - ./models:/app/models
+      - ./clipper_config.json:/app/clipper_config.json
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+      - PYTHONUNBUFFERED=1

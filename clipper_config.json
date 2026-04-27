@@ -1,0 +1,74 @@
+{
+  "ocr": {
+    "backend": "easyocr",
+    "useGpu": true,
+    "gpuDevice": 0,
+    "gpuMemoryFraction": 0.95,
+    "confidenceThreshold": 0.7,
+    "scanInterval": 1,
+    "preKillBuffer": 5,
+    "startFrame":4000,
+    "endFrame":0,
+    "postKillBuffer": 3,
+    "debugMode": false,
+    "killfeedRegion": {
+      "top": 60,
+      "right": 95,
+      "bottom": 90,
+      "left": 70
+    },
+    "minKillScore": 0.8,
+    "timeBeforeKill": 15,
+    "timeAfterKill": 5,
+    "detectionFps": 30,
+    "frameBatch": 100
+  },
+  "processing": {
+    "chunkSize": 60,
+    "maxParallelChunks": 2,
+    "outputFormat": "mp4",
+    "outputQuality": 23
+  },
+  "paths": {
+    "downloads": "./downloads",
+    "clips": "./clips",
+    "debug": "./debug_ocr"
+  },
+  "sequencePatterns": {
+    "downed": {
+      "keywords": [
+        "enemy downed"
+      ],
+      "minConf": 0.4,
+      "zone": "top_right",
+      "scoreWeight": 0.9,
+      "expanded": false
+    }
+  },
+  "detectionZones": {
+    "top_right": {
+      "left": 0.8,
+      "top": 0,
+      "width": 0.2,
+      "height": 0.23,
+      "priority": 1,
+      "description": "enemy downed feed"
+    },
+    "center": {
+      "left": 0.3,
+      "top": 0.8,
+      "width": 0.5,
+      "height": 0.2,
+      "priority": 0.8,
+      "description": "kills number and banners"
+    },
+    "mid_left": {
+      "left": 0,
+      "top": 0.47,
+      "width": 0.2,
+      "height": 0.15,
+      "priority": 0.5,
+      "description": "Player A killed Player B"
+    }
+  }
+}

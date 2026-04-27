@@ -1,0 +1,31 @@
+# AI Clip Maker - Call of Duty Kill Detection and Extraction
+
+# Video Processing
+av>=17.0.1
+opencv-python>=4.13.0.92
+
+# Deep Learning & Computer Vision
+torch>=2.0
+torchvision>=0.15
+ultralytics>=8.0  # YOLOv8 for kill detection
+timm>=0.9
+
+# OCR Processing (Primary kill detection method)
+easyocr>=1.7.0
+pytesseract>=0.3.10
+
+# Audio Processing
+faster-whisper>=1.0
+
+# Utilities
+numpy>=1.24
+Pillow>=10.0
+requests>=2.30
+
+# Stream Processing
+streamlink>=6.0
+
+# Supporting Libraries
+huggingface-hub>=1.0
+transformers>=4.30
+certifi>=2023.7.22
