@@ -1082,22 +1082,17 @@ class FullScreenOCRKillDetector(UtilsCheck):
     def analyze_frame(self, frame: np.ndarray, timestamp: float) -> List[KillEvent]:
         """
         Analyze single frame for kill events.
-        
-        Args:
-            frame: Video frame (BGR)
-            timestamp: Frame timestamp in seconds
-        
-        Returns:
-            List of detected KillEvent objects
         """
+
         if frame is None or frame.size == 0:
             return []
-        
-        # Skip if in skip period
+
         if timestamp < self.skip_until:
             return []
-        
-        # Initialize on first frame
+
+        # -------------------------
+        # INIT
+        # -------------------------
         if self.frame_height is None:
             self.frame_height, self.frame_width = frame.shape[:2]
             self.preprocessor = FramePreprocessor()
@@ -1105,117 +1100,187 @@ class FullScreenOCRKillDetector(UtilsCheck):
             self.motion_filter = MotionDiffFilter()
             self.deduplicator = TemporalDeduplicator()
             logger.info(f"Detector initialized for {self.frame_width}x{self.frame_height}")
-        
-        # Motion filtering to reduce processing
+
+        # -------------------------
+        # MOTION FILTER
+        # -------------------------
         if not self.motion_filter.should_process_frame(frame):
-            log_info(logger, f"Skipping frame at {timestamp:.2f}s due to low motion", Colors.DIM)
+            log_info(
+                logger,
+                f"Skipping frame at {timestamp:.2f}s due to low motion",
+                Colors.DIM
+            )
             return []
-        
+
         try:
             kill_events = []
             ocr_detections = []
-            
-            # Get priority zones with motion detection
-            motion_map = self.scanner.detect_motion(frame, getattr(self, '_prev_frame', None))
+
+            # -------------------------
+            # MOTION + ZONES
+            # -------------------------
+            motion_map = self.scanner.detect_motion(
+                frame,
+                getattr(self, "_prev_frame", None)
+            )
             self._prev_frame = frame.copy()
-            
+
             priority_zones = self.scanner.get_priority_zones(motion_map)
+
             log_info(
                 logger,
-                f"Processing frame @ {timestamp:.2f}s | zones={len(priority_zones)} | "
-                f"motion_zones={sum(1 for moved in motion_map.values() if moved)} | "
-                f"skip_until={self.skip_until:.2f}",
+                f"Frame @ {timestamp:.2f}s | zones={len(priority_zones)} | "
+                f"motion_zones={sum(motion_map.values())} | skip_until={self.skip_until:.2f}",
                 Colors.CYAN
             )
-            
-            # Scan each priority zone
+
+            # -------------------------
+            # OCR SCAN
+            # -------------------------
             for zone_type, zone_region in priority_zones:
-                detections = self._scan_zone(frame, zone_type, zone_region, timestamp)
-                ocr_detections.extend(detections)
-            
-            # Check for kill sequence using config-defined patterns
-            last_saved_time = 0
+                ocr_detections.extend(
+                    self._scan_zone(frame, zone_type, zone_region, timestamp)
+                )
+
+            if not ocr_detections:
+                return []
+
+            # -------------------------
+            # DEDUP TRACKING
+            # -------------------------
+            frame_seen = set()
+
             for detection in ocr_detections:
-                # Skip if detection is a duplicate of a recent one
-                if detection.timestamp - last_saved_time < 20:
+
+                key = (detection.text, detection.zone)
+
+                # global dedup (important fix)
+                if hasattr(self, "seen_detections"):
+                    if key in self.seen_detections:
+                        continue
+                    self.seen_detections.add(key)
+
+                # per-frame dedup (extra safety)
+                if key in frame_seen:
                     continue
+                frame_seen.add(key)
+
+                # -------------------------
+                # VALIDATION
+                # -------------------------
                 event, _ = self.validation_chain.validate(detection)
+
                 if event:
                     kill_events.append(event)
-                # Save clip
-                if self.validation_chain.score > MIN_SCORE and self.video_path :
-                    start_ts = max(0, self.validation_chain.start_time - TIME_BEFORE_FIRST_DETECTION)
-                    last_saved_time = end_ts = self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
-                    self._save_clip(start_ts, end_ts)
-                    self.validation_chain.reset()
-                
-                # Reset
-                logger.info(f"{COLOR_MAGENTA}Eliminated detected, kill confirmed at {timestamp:.2f}s{COLOR_RESET}")
-            
-            # Debug visualization
+
+                    # -------------------------
+                    # CLIP SAVE (FIXED)
+                    # -------------------------
+                    if self.validation_chain.score > MIN_SCORE and self.video_path:
+
+                        start_ts = max(
+                            0,
+                            self.validation_chain.start_time - TIME_BEFORE_FIRST_DETECTION
+                        )
+                        end_ts = self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
+
+                        # prevent multi-save spam
+                        if timestamp - self.last_saved_time > 2:
+
+                            self._save_clip(start_ts, end_ts)
+                            self.last_saved_time = end_ts
+
+                            self.validation_chain.reset()
+
+                            logger.info(
+                                f"{COLOR_MAGENTA}Kill confirmed at {timestamp:.2f}s{COLOR_RESET}"
+                            )
+
+            # -------------------------
+            # DEBUG VISUALIZATION
+            # -------------------------
             if self.debug_mode and self.debug_visualizer:
-                zone_regions = {zone: info['region'] for zone, info in self.scanner.zones.items()}
+
+                zone_regions = {
+                    zone: info["region"]
+                    for zone, info in self.scanner.zones.items()
+                }
+
                 debug_frame = self.debug_visualizer.draw_frame_analysis(
-                    frame, zone_regions, ocr_detections, timestamp, kill_events
+                    frame,
+                    zone_regions,
+                    ocr_detections,
+                    timestamp,
+                    kill_events
                 )
-                
-                # Display if requested
-                if not self.debug_visualizer.display_frame(debug_frame, "OCR Kill Detection Debug"):
+
+                if not self.debug_visualizer.display_frame(
+                    debug_frame,
+                    "OCR Kill Detection Debug"
+                ):
                     return kill_events
-                
-                # Save debug frame every 30 frames if there are detections
+
                 if (int(timestamp * 30) % 30 == 0) or kill_events:
                     label = f"kills_{len(kill_events)}" if kill_events else "detections"
                     self.debug_visualizer.save_debug_frame(debug_frame, label)
-                
-                # Print detection summary
+
                 if kill_events or ocr_detections:
-                    self.debug_visualizer.print_detection_summary(ocr_detections, kill_events)
-            
-            # Cleanup old detections periodically
+                    self.debug_visualizer.print_detection_summary(
+                        ocr_detections,
+                        kill_events
+                    )
+
+            # -------------------------
+            # CLEANUP
+            # -------------------------
             if int(timestamp) % 5 == 0:
                 self.deduplicator.cleanup_old_detections(timestamp)
-            
+
+            # -------------------------
+            # LOGGING
+            # -------------------------
             if kill_events:
                 log_info(
                     logger,
-                    f"Frame {timestamp:.2f}s produced {len(kill_events)} kill event(s) | OCR detections={len(ocr_detections)}",
+                    f"Frame {timestamp:.2f}s → {len(kill_events)} kill(s) | OCR={len(ocr_detections)}",
                     Colors.BRIGHT_YELLOW
                 )
             else:
                 log_info(
                     logger,
-                    f"Frame {timestamp:.2f}s processed with {len(ocr_detections)} OCR detections and no kills",
+                    f"Frame {timestamp:.2f}s → OCR={len(ocr_detections)} | no kills",
                     Colors.DIM
                 )
-            
+
             return kill_events
-        
+
         except Exception as e:
-            log_error(logger, f"Error analyzing frame at {timestamp:.2f}s", str(e))
+            log_error(
+                logger,
+                f"Error analyzing frame at {timestamp:.2f}s",
+                str(e)
+            )
             return []
-    
+            
     def analyze_frames_batch(self, frames_data: List[Tuple[np.ndarray, float]]) -> List[KillEvent]:
         """
         Analyze a batch of frames for kill events.
-        
-        Args:
-            frames_data: List of (frame, timestamp) tuples
-        
-        Returns:
-            List of detected KillEvent objects from all frames in the batch
         """
         if not frames_data:
             return []
-        
+
         log_info(
             logger,
-            f"Analyzing batch of {len(frames_data)} frames from {frames_data[0][1]:.2f}s to {frames_data[-1][1]:.2f}s",
+            f"Analyzing batch of {len(frames_data)} frames "
+            f"from {frames_data[0][1]:.2f}s to {frames_data[-1][1]:.2f}s",
             Colors.CYAN
         )
+
         all_events = []
-        
-        # Initialize on first batch
+
+        # -------------------------
+        # INIT ON FIRST BATCH
+        # -------------------------
         if self.frame_height is None:
             first_frame = frames_data[0][0]
             if first_frame is not None and first_frame.size > 0:
@@ -1225,85 +1290,126 @@ class FullScreenOCRKillDetector(UtilsCheck):
                 self.motion_filter = MotionDiffFilter()
                 self.deduplicator = TemporalDeduplicator()
                 logger.info(f"Detector initialized for {self.frame_width}x{self.frame_height}")
-        
-        
-        # Process each frame in the batch
+
+        # -------------------------
+        # PROCESS BATCH
+        # -------------------------
         for frame, timestamp in frames_data:
+
             if frame is None or frame.size == 0:
                 continue
-            
-            # Skip if in skip period
+
             if timestamp < self.skip_until:
                 continue
-            
+
             try:
                 ocr_detections = []
-                
-                # Get priority zones with motion detection
-                motion_map = self.scanner.detect_motion(frame, getattr(self, '_prev_frame', None))
+
+                # Motion + zones
+                motion_map = self.scanner.detect_motion(
+                    frame,
+                    getattr(self, "_prev_frame", None)
+                )
                 self._prev_frame = frame.copy()
-                
+
                 priority_zones = self.scanner.get_priority_zones(motion_map)
-                
-                # Scan each priority zone
+
+                # OCR scan
                 for zone_type, zone_region in priority_zones:
-                    detections = self._scan_zone(frame, zone_type, zone_region, timestamp)
-                    ocr_detections.extend(detections)
-                
-                # Check for kill sequence using config-defined patterns
-                frame_kill_count = 0
-                last_saved_time = 0
+                    ocr_detections.extend(
+                        self._scan_zone(frame, zone_type, zone_region, timestamp)
+                    )
+
+                if not ocr_detections:
+                    continue
+
+                # -------------------------
+                # PROCESS DETECTIONS
+                # -------------------------
                 for detection in ocr_detections:
-                    # Skip if detection is a duplicate of a recent one
-                    if detection.timestamp - last_saved_time < 20:
-                        continue
+
+                    # 🔴 GLOBAL DEDUP (required)
+                    key = (detection.text, detection.zone)
+
+                    if hasattr(self, "seen_detections"):
+                        if key in self.seen_detections:
+                            continue
+                        self.seen_detections.add(key)
+
+                    # Validate kill logic
                     event, _ = self.validation_chain.validate(detection)
+
                     if not event:
                         continue
+
                     all_events.append(event)
-                    # Save clip
-                    if self.validation_chain.score > MIN_SCORE and self.video_path :
-                        start_ts = max(0, self.validation_chain.start_time - TIME_BEFORE_FIRST_DETECTION)
-                        last_saved_time = end_ts = self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
-                        self._save_clip(start_ts, end_ts)
-                        self.validation_chain.reset()                  
-                
-                if frame_kill_count:
-                    log_info(
-                        logger,
-                        f"Batch frame {timestamp:.2f}s detected {frame_kill_count} kill event(s) | OCR detections={len(ocr_detections)}",
-                        Colors.BRIGHT_YELLOW
-                    )
-                else:
-                    log_info(
-                        logger,
-                        f"Batch frame {timestamp:.2f}s processed with {len(ocr_detections)} OCR detections and no kills",
-                        Colors.DIM
-                    )
-                
-                # Debug visualization for batch
+
+                    # -------------------------
+                    # CLIP SAVE (FIXED GLOBAL COOLDOWN)
+                    # -------------------------
+                    if self.validation_chain.score > MIN_SCORE and self.video_path:
+
+                        start_ts = max(
+                            0,
+                            self.validation_chain.start_time - TIME_BEFORE_FIRST_DETECTION
+                        )
+                        end_ts = (
+                            self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
+                        )
+
+                        # global cooldown (no duplicate clips)
+                        if timestamp - self.last_saved_time > 2:
+
+                            self._save_clip(start_ts, end_ts)
+                            self.last_saved_time = end_ts
+
+                            self.validation_chain.reset()
+
+                # -------------------------
+                # DEBUG VISUALIZATION
+                # -------------------------
                 if self.debug_mode and self.debug_visualizer and ocr_detections:
-                    zone_regions = {zone: info['region'] for zone, info in self.scanner.zones.items()}
+
+                    zone_regions = {
+                        zone: info["region"]
+                        for zone, info in self.scanner.zones.items()
+                    }
+
                     debug_frame = self.debug_visualizer.draw_frame_analysis(
-                        frame, zone_regions, ocr_detections, timestamp, all_events
+                        frame,
+                        zone_regions,
+                        ocr_detections,
+                        timestamp,
+                        all_events
                     )
-                    if not self.debug_visualizer.display_frame(debug_frame, "OCR Kill Detection Debug"):
+
+                    if not self.debug_visualizer.display_frame(
+                        debug_frame,
+                        "OCR Kill Detection Debug"
+                    ):
                         break
-                    
+
                     if all_events:
-                        label = f"kills_{len(all_events)}"
-                        self.debug_visualizer.save_debug_frame(debug_frame, label)
-            
+                        self.debug_visualizer.save_debug_frame(
+                            debug_frame,
+                            f"kills_{len(all_events)}"
+                        )
+
             except Exception as e:
-                log_error(logger, f"Error analyzing frame in batch at {timestamp:.2f}s", str(e))
+                log_error(
+                    logger,
+                    f"Error analyzing frame in batch at {timestamp:.2f}s",
+                    str(e)
+                )
                 continue
-        
-        # Cleanup old detections after batch
+
+        # -------------------------
+        # CLEANUP
+        # -------------------------
         if frames_data:
-            last_timestamp = frames_data[-1][1]
-            self.deduplicator.cleanup_old_detections(last_timestamp)
-        
-        return all_events
+            self.deduplicator.cleanup_old_detections(frames_data[-1][1])
+
+        return all_events    
     
     def _deduplicate_batch_events(self, batch_events: List[KillEvent], 
                                    existing_events: List[KillEvent], 
