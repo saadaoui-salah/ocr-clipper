@@ -75191,3 +75191,29 @@ local variable 'last_saved_time' referenced before assignment
 2026-04-27 04:21:42 - detect_kills_ocr - INFO - Batch frame 204.50s processed with 1 OCR detections and no kills
 2026-04-27 04:21:42 - detect_kills_ocr - INFO - Validated kill event: downed
 2026-04-27 04:21:42 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
+2026-04-27 04:22:04 - detect_kills_ocr - INFO - Saved clip Edited: clips\kill_188_209_converted.mp4
+2026-04-27 04:22:04 - detect_kills_ocr - INFO - Batch frame 204.53s processed with 1 OCR detections and no kills
+2026-04-27 04:22:04 - detect_kills_ocr - INFO - Validated kill event: downed
+2026-04-27 04:22:04 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
+2026-04-27 04:22:28 - detect_kills_ocr - INFO - Saved clip Edited: clips\kill_188_209_converted.mp4
+2026-04-27 04:22:28 - detect_kills_ocr - INFO - Batch frame 204.57s processed with 1 OCR detections and no kills
+2026-04-27 04:22:28 - detect_kills_ocr - INFO - Validated kill event: downed
+2026-04-27 04:22:28 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
+2026-04-27 04:22:50 - detect_kills_ocr - INFO - Saved clip Edited: clips\kill_188_209_converted.mp4
+2026-04-27 04:22:50 - detect_kills_ocr - INFO - Batch frame 204.60s processed with 1 OCR detections and no kills
+2026-04-27 04:22:50 - detect_kills_ocr - INFO - Validated kill event: downed
+2026-04-27 04:22:50 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
+2026-04-27 04:23:13 - detect_kills_ocr - INFO - Saved clip Edited: clips\kill_188_209_converted.mp4
+2026-04-27 04:23:13 - detect_kills_ocr - INFO - Batch frame 204.63s processed with 1 OCR detections and no kills
+2026-04-27 04:23:14 - detect_kills_ocr - INFO - Validated kill event: downed
+2026-04-27 04:23:14 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
+2026-04-27 04:23:36 - detect_kills_ocr - INFO - Saved clip Edited: clips\kill_188_209_converted.mp4
+2026-04-27 04:23:36 - detect_kills_ocr - INFO - Batch frame 204.67s processed with 1 OCR detections and no kills
+2026-04-27 04:23:36 - detect_kills_ocr - INFO - Validated kill event: downed
+2026-04-27 04:23:36 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
+2026-04-27 04:23:59 - detect_kills_ocr - INFO - Saved clip Edited: clips\kill_188_209_converted.mp4
+2026-04-27 04:23:59 - detect_kills_ocr - INFO - Batch frame 204.70s processed with 2 OCR detections and no kills
+2026-04-27 04:23:59 - detect_kills_ocr - INFO - Batch frame 204.73s processed with 2 OCR detections and no kills
+2026-04-27 04:23:59 - detect_kills_ocr - INFO - Batch frame 204.77s processed with 1 OCR detections and no kills
+2026-04-27 04:23:59 - detect_kills_ocr - INFO - Validated kill event: downed
+2026-04-27 04:23:59 - detect_kills_ocr - INFO - Saved clip: clips\kill_188_209.mp4
