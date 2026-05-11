@@ -34,8 +34,8 @@ from colorful_logs import (
     log_progress, log_section, log_frame_info, log_detection,
     log_kill_event, log_batch_info
 )
-from vertical_video_converter import VerticalVideoConverter
-from buffer_uploader import BufferUploader
+from editing.vertical_video_converter import VerticalVideoConverter
+from upload_apis.buffer_uploader import BufferUploader
 
 logger = logging.getLogger(__name__)
 
@@ -999,7 +999,10 @@ class FullScreenOCRKillDetector(UtilsCheck):
             debug_dir: Directory to save debug frames (if None, uses ./debug_ocr)
             debug_display: Display debug frames in real-time using cv2.imshow()
         """
-        self.editor = VerticalVideoConverter()
+        self.twitch_editor = VerticalVideoConverter(overlay="banners/twitch.png")
+        self.kick_editor = VerticalVideoConverter(overlay="banners/kick.png")
+        os.makedirs("twitch_clips", exist_ok=True)
+        os.makedirs("kick_clips", exist_ok=True)
         self.ocr_backend = ocr_backend
         self.use_gpu = use_gpu
         self.gpu_device = gpu_device
@@ -1036,6 +1039,21 @@ class FullScreenOCRKillDetector(UtilsCheck):
         minutes = int(timestamp // 60)
         seconds = int(timestamp % 60)
         return f"{minutes:02d}:{seconds:02d}"
+
+    def _is_valid_clip_timing(self, start_ts: float, duration: float) -> bool:
+        """
+        Ensures the new clip doesn't overlap with the previous clip's time range
+        and enforces a minimum 0.5-second gap between clips.
+        """
+        # Initialize tracking variable if it doesn't exist yet
+        if not hasattr(self, 'last_saved_clip_end'):
+            self.last_saved_clip_end = start_ts + timedelta(seconds=duration).total_seconds()
+            return True 
+        # The new clip must start at least 0.5 seconds AFTER the previous clip ends
+        if start_ts < (self.last_saved_clip_end + 0.5):
+            return False
+            
+        return True
     
     def _init_buffer_uploader(self):
         self.buffer_uploader = BufferUploader()
@@ -1189,21 +1207,9 @@ class FullScreenOCRKillDetector(UtilsCheck):
                     # CLIP SAVE (FIXED)
                     # -------------------------
                     if self.validation_chain.score > MIN_SCORE and self.video_path:
-
-                        start_ts = max(
-                            0,
-                            self.validation_chain.start_time - TIME_BEFORE_FIRST_DETECTION
-                        )
-                        end_ts = self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
-
-                        # prevent multi-save spam
-                        if self.last_saved_time and timestamp - self.last_saved_time > 2:
-
-                            self._save_clip(start_ts, end_ts)
-                            self.last_saved_time = end_ts
-
-                            self.validation_chain.reset()
-
+                        saved = self._save_clip(self.validation_chain.start_time)
+                        self.validation_chain.reset()
+                        if saved:
                             logger.info(
                                 f"{COLOR_MAGENTA}Kill confirmed at {self.format_mmss(timestamp)}{COLOR_RESET}"
                             )
@@ -1338,7 +1344,6 @@ class FullScreenOCRKillDetector(UtilsCheck):
                 # -------------------------
                 # PROCESS DETECTIONS
                 # -------------------------
-                self.last_saved_time = None
                 for detection in ocr_detections:
 
                     # 🔴 GLOBAL DEDUP (required)
@@ -1362,20 +1367,13 @@ class FullScreenOCRKillDetector(UtilsCheck):
                     # -------------------------
                     if self.validation_chain.score > MIN_SCORE and self.video_path:
 
-                        start_ts = max(
-                            0,
-                            self.validation_chain.start_time - TIME_BEFORE_FIRST_DETECTION
-                        )
-                        end_ts = (
-                            self.validation_chain.end_time + TIME_AFTER_LAST_DETECTION
-                        )
-
-                        # global cooldown (no duplicate clips)
-
-                        self._save_clip(start_ts, end_ts)
-                        self.last_saved_time = end_ts
-
+                            
+                        saved = self._save_clip(self.validation_chain.start_time)
                         self.validation_chain.reset()
+                        if saved:
+                            logger.info(
+                                f"{COLOR_MAGENTA}Kill confirmed at {self.format_mmss(timestamp)}{COLOR_RESET}"
+                            )
 
                 # -------------------------
                 # DEBUG VISUALIZATION
@@ -1474,58 +1472,73 @@ class FullScreenOCRKillDetector(UtilsCheck):
         
         return unique_events
     
-    def _save_clip(self, start_ts: float, end_ts: float):
+    def _save_clip(self, detection_start_ts: float):
         """
-        Save video clip using ffmpeg.
+        Saves a 20s clip with a repeating 'Hook' transition.
         
-        Args:
-            start_ts: Start timestamp in seconds
-            end_ts: End timestamp in seconds
+        Sequence:
+        1. [0s-2s]: The Hook (2s right before kill)
+        2. [2s-20s]: The Main Story (13s leading up to kill + 5s after)
         """
         if not self.video_path:
             return
         
         ffmpeg_exec = self._resolve_ffmpeg_path()
-        if not ffmpeg_exec:
-            logger.error(
-                "FFmpeg executable not found. Install ffmpeg or set FFMPEG_PATH in config.py. "
-                "Example: FFMPEG_PATH = r'C:\\ffmpeg\\bin\\ffmpeg.exe'"
-            )
-            return
+        
+        # --- TIMING CALCULATIONS ---
+        # Segment 1: The Hook (2 seconds immediately before detection)
+        hook_start = max(0, detection_start_ts - 3.0)
+        hook_duration = 2.0
 
-        duration = end_ts - start_ts
-        output_dir = "clips"
+        # Segment 2: The Full Story (13s before + 5s after)
+        main_start = max(0, detection_start_ts - 13.0)
+        main_duration = 18.0 # 13s pre + 5s post
+
+        # --- FILE PATHING ---
+        output_dir = "clips_with_hooks"
         os.makedirs(output_dir, exist_ok=True)
-        output_path = os.path.join(output_dir, f"kill_{int(start_ts)}_{int(end_ts)}.mp4")
+        timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_path = os.path.join(output_dir, f"hook_repeat_{timestamp_str}.mp4")
 
+        # --- FFMPEG FILTER COMPLEX ---
+        # Added setpts=PTS-STARTPTS to reset the clock for each segment 
+        # so concat doesn't overlap the video and audio streams.
         cmd = [
             ffmpeg_exec,
-            "-ss", str(start_ts),
-            "-i", self.video_path,
-            "-t", str(duration),
-            "-c", "copy",
+            "-ss", f"{hook_start:.3f}", "-t", f"{hook_duration:.3f}", "-i", self.video_path, # Input 0: Hook
+            "-ss", f"{main_start:.3f}", "-t", f"{main_duration:.3f}", "-i", self.video_path, # Input 1: Main
+            "-filter_complex", 
+            (
+                "[0:v]setpts=PTS-STARTPTS[v0]; "
+                "[0:a]asetpts=PTS-STARTPTS[a0]; "
+                "[1:v]setpts=PTS-STARTPTS[v1]; "
+                "[1:a]asetpts=PTS-STARTPTS[a1]; "
+                "[v0][a0][v1][a1] concat=n=2:v=1:a=1 [v][a]"
+            ),
+            "-map", "[v]", "-map", "[a]",
+            "-c:v", "h264_nvenc", # GPU hardware acceleration
+            "-preset", "p4",
+            "-cq", "20", 
+            "-c:a", "aac",
             "-y",
-            output_path,
+            output_path
         ]
-        
-        try:
-            if os.path.exists(output_path):
-                return
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-            logger.info(f"Saved clip: {output_path}")
-            self.editor.convert(output_path, output_path.replace(".mp4", "_converted.mp4"))
-            logger.info(f'Saved clip Edited: {output_path.replace(".mp4", "_converted.mp4")}')
-            
 
-        except FileNotFoundError:
-            logger.error(
-                "FFmpeg executable could not be started. "
-                "Verify the path in config.py or that ffmpeg is installed and on PATH."
-            )
+        try:
+            # Cooldown check to prevent duplicate processing
+            if not self._is_valid_clip_timing(main_start, main_duration):
+                return
+
+            log_info(logger, f"Generating hook-repeat clip (20s total)...", Colors.MAGENTA)
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            
+            log_success(logger, f"Clip Saved: {output_path}")
+            self.last_saved_clip_end = detection_start_ts + 5.0
+
         except subprocess.CalledProcessError as e:
-            stderr = e.stderr.strip() if isinstance(e.stderr, str) else e.stderr.decode(errors='ignore')
-            logger.error(f"Failed to save clip: {stderr}")
-    
+            log_error(logger, "FFmpeg Hook Export Failed", e.stderr)
+
+            
     def _scan_zone(self, frame: np.ndarray, zone_type: UIZone,
                    zone_region: Tuple[int, int, int, int],
                    timestamp: float) -> List[OCRDetection]:
@@ -1875,6 +1888,3 @@ class FullScreenOCRKillDetector(UtilsCheck):
         except Exception as e:
             log_error(logger, "Error during video analysis", str(e))
             return all_events
-
-
-

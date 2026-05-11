@@ -25,11 +25,8 @@ Usage:
     python vertical_video_converter.py --input video.mp4 --output vertical.mp4 --zoom --enhance
     python vertical_video_converter.py --input video.mp4 --output vertical.mp4 --gpu  # Force GPU
 
-Author: AI Assistant
 """
-
-import subprocess
-
+import ffmpeg
 import cv2
 import numpy as np
 import argparse
@@ -37,15 +34,13 @@ import sys
 from pathlib import Path
 from typing import Tuple, Optional
 import time
+import json
+import tempfile
+import shutil
+import os
+from editing.hook import ViralHookVideoPipeline
 
-# Try to import PIL for custom font support
-try:
-    from PIL import Image, ImageDraw, ImageFont
-    PIL_AVAILABLE = True
-except ImportError:
-    PIL_AVAILABLE = False
 
-# Check for CUDA support in OpenCV
 CUDA_AVAILABLE = cv2.cuda.getCudaEnabledDeviceCount() > 0
 if CUDA_AVAILABLE:
     print(f"[OK] CUDA available: {cv2.cuda.getCudaEnabledDeviceCount()} GPU(s) detected")
@@ -116,7 +111,76 @@ class GPUAcceleratedConverter:
         return gpu_clipped.download()
 
 
-class VerticalVideoConverter:
+class OverlayRenderer:
+    def __init__(self,
+        overlay: Optional[str] = None,
+        position_x: Optional[int] = 150,
+        position_y: Optional[int] = 200,
+        height: Optional[int] = 500,
+        width: Optional[int] = 800,
+        position: Optional[str] = "top",):
+
+        self.OVERLAY_HEIGHT = height
+        self.OVERLAY_WIDTH = width
+        self.ALPHA = 0.6
+        self.POSITION = position  # "top", "bottom", or int
+        # Banner image config
+        self.OVERLAY_PATH = overlay or "banners/kick.png"
+        self.OVERLAY_Y = position_y
+        self.OVERLAY_X = position_x
+
+    def add_overlay(
+        self,
+        frame: np.ndarray
+    ) -> np.ndarray:
+        """Overlay a banner image at the configured position, size, and y offset."""
+        output = frame.copy()
+        try:
+            banner_img = cv2.imread(self.OVERLAY_PATH, cv2.IMREAD_UNCHANGED)
+            if banner_img is None:
+                print(f"[WARN] Banner image '{self.OVERLAY_PATH}' not found. Skipping banner overlay.")
+                return output
+            # Resize banner to config size
+            banner_h = self.OVERLAY_HEIGHT
+            banner_w = self.OVERLAY_WIDTH
+            banner_img = cv2.resize(banner_img, (banner_w, banner_h), interpolation=cv2.INTER_AREA)
+            # Determine y position based on config
+            if self.OVERLAY_Y is not None:
+                y = int(self.OVERLAY_Y)
+            else:
+                if self.OVERLAY_POSITION == "top":
+                    y = 0
+                elif self.OVERLAY_POSITION == "bottom":
+                    y = self.OUTPUT_HEIGHT - banner_h
+                elif isinstance(self.OVERLAY_POSITION, int):
+                    y = self.OVERLAY_POSITION
+                else:
+                    y = 0
+            # Determine x position based on config
+            if self.OVERLAY_X is not None:
+                x = int(self.OVERLAY_X)
+            else:
+                x = 0
+            # Bounds check
+            y = max(0, min(self.OUTPUT_HEIGHT - banner_h, y))
+            x = max(0, min(self.OUTPUT_WIDTH - banner_w, x))
+            # If PNG with alpha, blend; else, paste
+            if banner_img.shape[2] == 4:
+                alpha = banner_img[:, :, 3] / 255.0
+                for c in range(3):
+                    output[y:y+banner_h, x:x+banner_w, c] = (
+                        alpha * banner_img[:, :, c] + (1 - alpha) * output[y:y+banner_h, x:x+banner_w, c]
+                    )
+            else:
+                output[y:y+banner_h, x:x+banner_w] = banner_img
+        except Exception as e:
+            print(f"[ERROR] Failed to overlay banner image: {e}")
+        return output
+
+
+class VerticalVideoConverter(
+    OverlayRenderer
+):
     """
     A class to convert horizontal videos to vertical 9:16 format
     suitable for TikTok, Instagram Reels, and YouTube Shorts.
@@ -126,33 +190,7 @@ class VerticalVideoConverter:
     DEFAULT_CONFIG = {
         "output": {"width": 1080, "height": 1920},
         "main_video": {"height_ratio": 0.80, "max_width_ratio": 1},
-        "banner": {
-            "height": 150,
-            "color": [0, 0, 0],
-            "alpha": 0.6,
-            "position": "top",        # "top", "bottom", or custom y-offset
-            "y_offset": 200             # Custom vertical offset (pixels from position)
-        },
-        "text": {
-            "content": "kick.com/bitspecter",
-            "color": [80, 255, 120],  # Softer neon green (Kick vibe)
-            "font": "HERSHEY_DUPLEX",  # Better than SIMPLEX for OpenCV
-            "scale": 1.5,
-            "thickness": 1,
-            "glow_iterations": 1,
-            "glow_colors": [
-                [0, 255, 120],    # Outer glow
-                [50, 255, 150],   # Mid glow
-                [120, 255, 180]   # Inner glow
-            ],
-            "shadow_color": [0, 0, 0],
-            "shadow_offset": 2,
-            "ttf_font": None,     # Path to custom TTF font (e.g., Montserrat-Bold.ttf)
-            "ttf_size": 48,       # TTF font size
-            "y_offset": 0,        # Additional vertical offset for text within banner
-            "horizontal_align": "center"  # "left", "center", "right"
-        },
-        "blur": {"kernel_size": 99},
+        "blur": {"kernel_size": 100},
         "enhancement": {"brightness_factor": 1.1, "contrast_factor": 1.15},
         "zoom": {"enabled": False, "start_scale": 1.0, "end_scale": 1.15},
         "codec": {"preferred": ["mp4v", "avc1", "X264", "XVID"]}
@@ -173,10 +211,9 @@ class VerticalVideoConverter:
         self,
         enable_zoom: Optional[bool] = None,
         enable_enhancement: Optional[bool] = None,
-        banner_text: Optional[str] = None,
         blur_strength: Optional[int] = None,
-        ttf_font: Optional[str] = None,
-        use_gpu: Optional[bool] = None
+        use_gpu: Optional[bool] = None,
+        overlay: Optional[str] = None
     ):
         """
         Initialize the converter with configuration options.
@@ -184,7 +221,6 @@ class VerticalVideoConverter:
         Args:
             enable_zoom: Whether to apply gradual zoom-in effect
             enable_enhancement: Whether to apply brightness/contrast enhancement
-            banner_text: Text to display in the top banner
             blur_strength: Strength of the background blur (must be odd)
             ttf_font: Path to custom TTF font file (requires Pillow)
             use_gpu: Whether to use GPU acceleration (auto-detected if None)
@@ -201,41 +237,7 @@ class VerticalVideoConverter:
         self.MAIN_VIDEO_HEIGHT_RATIO = main_video_cfg.get("height_ratio", 0.80)
         self.MAX_WIDTH_RATIO = main_video_cfg.get("max_width_ratio", 1)
 
-        banner_cfg = config.get("banner", {})
-        self.BANNER_HEIGHT = banner_cfg.get("height", 150)
-        banner_color = banner_cfg.get("color", [0, 0, 0])
-        self.BANNER_COLOR = tuple(banner_color)
-        self.BANNER_ALPHA = banner_cfg.get("alpha", 0.6)
-        self.BANNER_POSITION = banner_cfg.get("position", "top")  # "top", "bottom", or int
-        self.BANNER_Y_OFFSET = banner_cfg.get("y_offset", 0)
 
-        text_cfg = config.get("text", {})
-        self.TEXT_CONTENT = text_cfg.get("content", "kick.com/bitspecter")
-        text_color = text_cfg.get("color", [80, 255, 120])
-        self.TEXT_COLOR = tuple(text_color)
-        font_name = text_cfg.get("font", "HERSHEY_DUPLEX")
-        self.TEXT_FONT = self.FONT_MAP.get(font_name, cv2.FONT_HERSHEY_DUPLEX)
-        self.TEXT_SCALE = text_cfg.get("scale", 1.5)
-        self.TEXT_THICKNESS = text_cfg.get("thickness", 3)
-        self.GLOW_ITERATIONS = text_cfg.get("glow_iterations", 3)
-        self.TEXT_Y_OFFSET = text_cfg.get("y_offset", 0)
-        self.TEXT_HORIZ_ALIGN = text_cfg.get("horizontal_align", "center")  # "left", "center", "right"
-
-        # Glow colors for Kick-style effect
-        glow_colors_cfg = text_cfg.get("glow_colors", [
-            [0, 255, 120], [50, 255, 150], [120, 255, 180]
-        ])
-        self.GLOW_COLORS = [tuple(c) for c in glow_colors_cfg]
-
-        # Shadow settings
-        shadow_color_cfg = text_cfg.get("shadow_color", [0, 0, 0])
-        self.SHADOW_COLOR = tuple(shadow_color_cfg)
-        self.SHADOW_OFFSET = text_cfg.get("shadow_offset", 2)
-
-        # TTF font settings (for PIL)
-        self.TTF_FONT_PATH = ttf_font if ttf_font else text_cfg.get("ttf_font", None)
-        self.TTF_FONT_SIZE = text_cfg.get("ttf_size", 48)
-        self.USE_TTF = self.TTF_FONT_PATH is not None and PIL_AVAILABLE
 
         blur_cfg = config.get("blur", {})
         self.BLUR_KERNEL_SIZE_DEFAULT = blur_cfg.get("kernel_size", 99)
@@ -255,7 +257,6 @@ class VerticalVideoConverter:
         # Apply command-line overrides
         self.enable_zoom = enable_zoom if enable_zoom is not None else self.ZOOM_ENABLED_DEFAULT
         self.enable_enhancement = enable_enhancement if enable_enhancement is not None else False
-        self.banner_text = banner_text if banner_text is not None else self.TEXT_CONTENT
         blur_strength = blur_strength if blur_strength is not None else self.BLUR_KERNEL_SIZE_DEFAULT
 
         # GPU settings
@@ -275,6 +276,8 @@ class VerticalVideoConverter:
         # State variables
         self.total_frames = 0
         self.current_frame = 0
+        self.hook_pipeline = ViralHookVideoPipeline()
+        super().__init__(overlay=overlay)
 
     def create_blurred_background(
         self,
@@ -370,169 +373,7 @@ class VerticalVideoConverter:
 
         return enhanced
 
-    def add_banner_with_glow(
-        self,
-        frame: np.ndarray,
-        text: str
-    ) -> np.ndarray:
-        """Add a semi-transparent banner with glowing text at configured position."""
-        # Create a copy for the overlay
-        output = frame.copy()
 
-        # Calculate banner Y position based on configuration
-        if self.BANNER_POSITION == "top":
-            banner_y_start = self.BANNER_Y_OFFSET
-            banner_y_end = banner_y_start + self.BANNER_HEIGHT
-        elif self.BANNER_POSITION == "bottom":
-            banner_y_end = self.OUTPUT_HEIGHT - self.BANNER_Y_OFFSET
-            banner_y_start = banner_y_end - self.BANNER_HEIGHT
-        elif isinstance(self.BANNER_POSITION, int):
-            # Custom Y position (center the banner on this Y coordinate)
-            banner_y_start = self.BANNER_POSITION - self.BANNER_HEIGHT // 2 + self.BANNER_Y_OFFSET
-            banner_y_end = banner_y_start + self.BANNER_HEIGHT
-        else:
-            # Default to top
-            banner_y_start = self.BANNER_Y_OFFSET
-            banner_y_end = banner_y_start + self.BANNER_HEIGHT
-
-        # Ensure banner is within frame bounds
-        banner_y_start = max(0, banner_y_start)
-        banner_y_end = min(self.OUTPUT_HEIGHT, banner_y_end)
-
-        # Create banner region (semi-transparent black rectangle)
-        banner_h = banner_y_end - banner_y_start
-        if banner_h <= 0:
-            return output
-
-        banner_overlay = np.zeros((banner_h, self.OUTPUT_WIDTH, 3), dtype=np.uint8)
-        banner_overlay[:] = self.BANNER_COLOR
-
-        # Blend banner with frame
-        roi = output[banner_y_start:banner_y_end, :]
-        cv2.addWeighted(banner_overlay, self.BANNER_ALPHA, roi, 1 - self.BANNER_ALPHA, 0, roi)
-
-        # Use TTF font via PIL if available, otherwise use OpenCV
-        if self.USE_TTF:
-            return self._add_banner_with_glow_pil(output, text, banner_y_start, banner_y_end)
-        else:
-            return self._add_banner_with_glow_opencv(output, text, banner_y_start, banner_y_end)
-
-    def _add_banner_with_glow_opencv(
-        self,
-        output: np.ndarray,
-        text: str,
-        banner_y_start: int,
-        banner_y_end: int
-    ) -> np.ndarray:
-        """Add banner text using OpenCV Hershey fonts."""
-        banner_height = banner_y_end - banner_y_start
-
-        # Calculate text size
-        (text_width, text_height), baseline = cv2.getTextSize(
-            text, self.TEXT_FONT, self.TEXT_SCALE, self.TEXT_THICKNESS
-        )
-
-        # Calculate horizontal position based on alignment
-        if self.TEXT_HORIZ_ALIGN == "left":
-            text_x = 20  # 20px from left edge
-        elif self.TEXT_HORIZ_ALIGN == "right":
-            text_x = self.OUTPUT_WIDTH - text_width - 20  # 20px from right edge
-        else:  # center
-            text_x = (self.OUTPUT_WIDTH - text_width) // 2
-
-        # Calculate vertical position (centered in banner + offset)
-        text_y = banner_y_start + (banner_height + text_height) // 2 + self.TEXT_Y_OFFSET
-
-        # Step 1: Draw shadow (offset for depth)
-        if self.SHADOW_OFFSET > 0:
-            cv2.putText(
-                output, text, (text_x + self.SHADOW_OFFSET, text_y + self.SHADOW_OFFSET),
-                self.TEXT_FONT, self.TEXT_SCALE, self.SHADOW_COLOR, self.TEXT_THICKNESS + 2
-            )
-
-        # Step 2: Draw glow layers (multiple layers with increasing thickness)
-        for i, glow_color in enumerate(self.GLOW_COLORS):
-            glow_thickness = self.TEXT_THICKNESS + (len(self.GLOW_COLORS) - i) * 2
-            cv2.putText(
-                output, text, (text_x, text_y),
-                self.TEXT_FONT, self.TEXT_SCALE, glow_color, glow_thickness
-            )
-
-        # Step 3: Draw main text (sharp, bright neon green)
-        cv2.putText(
-            output, text, (text_x, text_y),
-            self.TEXT_FONT, self.TEXT_SCALE, self.TEXT_COLOR, self.TEXT_THICKNESS
-        )
-
-        return output
-
-    def _add_banner_with_glow_pil(
-        self,
-        output: np.ndarray,
-        text: str,
-        banner_y_start: int,
-        banner_y_end: int
-    ) -> np.ndarray:
-        """Add banner text using PIL with custom TTF font for better quality."""
-        banner_height = banner_y_end - banner_y_start
-
-        # Convert BGR to RGB for PIL
-        rgb_frame = cv2.cvtColor(output, cv2.COLOR_BGR2RGB)
-        pil_image = Image.fromarray(rgb_frame)
-        draw = ImageDraw.Draw(pil_image)
-
-        # Load TTF font
-        try:
-            font = ImageFont.truetype(self.TTF_FONT_PATH, self.TTF_FONT_SIZE)
-        except Exception as e:
-            print(f"Warning: Could not load TTF font: {e}. Falling back to OpenCV.")
-            return self._add_banner_with_glow_opencv(output, text, banner_y_start, banner_y_end)
-
-        # Calculate text size
-        bbox = draw.textbbox((0, 0), text, font=font)
-        text_width = bbox[2] - bbox[0]
-        text_height = bbox[3] - bbox[1]
-
-        # Calculate horizontal position based on alignment
-        if self.TEXT_HORIZ_ALIGN == "left":
-            text_x = 20  # 20px from left edge
-        elif self.TEXT_HORIZ_ALIGN == "right":
-            text_x = self.OUTPUT_WIDTH - text_width - 20  # 20px from right edge
-        else:  # center
-            text_x = (self.OUTPUT_WIDTH - text_width) // 2
-
-        # Calculate vertical position (centered in banner + offset)
-        text_y = banner_y_start + (banner_height + text_height) // 2 - bbox[1] + self.TEXT_Y_OFFSET
-
-        # Step 1: Draw shadow (offset for depth)
-        if self.SHADOW_OFFSET > 0:
-            draw.text(
-                (text_x + self.SHADOW_OFFSET, text_y + self.SHADOW_OFFSET),
-                text, font=font, fill=tuple(reversed(self.SHADOW_COLOR))
-            )
-
-        # Step 2: Draw glow layers (multiple layers with increasing size)
-        for i, glow_color in enumerate(self.GLOW_COLORS):
-            glow_size = self.TTF_FONT_SIZE + (len(self.GLOW_COLORS) - i) * 4
-            try:
-                glow_font = ImageFont.truetype(self.TTF_FONT_PATH, glow_size)
-            except:
-                glow_font = font
-            draw.text(
-                (text_x, text_y), text, font=glow_font,
-                fill=tuple(reversed(glow_color))
-            )
-
-        # Step 3: Draw main text (sharp, bright neon green)
-        draw.text(
-            (text_x, text_y), text, font=font,
-            fill=tuple(reversed(self.TEXT_COLOR))
-        )
-
-        # Convert back to BGR for OpenCV
-        output = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
-
-        return output
 
     def create_main_video_overlay(
         self,
@@ -596,10 +437,18 @@ class VerticalVideoConverter:
         output = background.copy()
         output[y_offset:y_offset + main_h, x_offset:x_offset + main_w] = main_video
 
-        # Step 7: Add banner with glow text
-        output = self.add_banner_with_glow(output, self.banner_text)
+        # Step 7: Add banner image using config
+        output = self.add_overlay(output)
 
         return output
+
+    def has_audio(self, input_path: str) -> bool:
+        """Check if the input video has an audio stream."""
+        try:
+            probe = ffmpeg.probe(input_path)
+            return any(stream['codec_type'] == 'audio' for stream in probe['streams'])
+        except Exception:
+            return False
 
     def convert(
         self,
@@ -629,45 +478,71 @@ class VerticalVideoConverter:
             cap.release()
             return False
 
+        # Check if video has audio
+        has_audio_stream = self.has_audio(input_path)
+        if has_audio_stream:
+            print("[OK] Audio stream detected - will preserve audio")
+        else:
+            print("[i] No audio stream detected")
+
         print(f"Input: {original_width}x{original_height} @ {fps:.2f} FPS")
         print(f"Output: {self.OUTPUT_WIDTH}x{self.OUTPUT_HEIGHT}")
         print(f"Processing: {'GPU (CUDA)' if self.use_gpu and CUDA_AVAILABLE else 'CPU'}")
 
         self.total_frames = total_frames
 
-        # 🔥 Choose encoder (GPU if available)
-        if self.use_gpu and CUDA_AVAILABLE:
-            codec = "h264_nvenc"
-            extra = ["-preset", "p5", "-b:v", "6M"]
-            print("[OK] Using NVIDIA GPU encoding (NVENC)")
-        else:
-            codec = "libx264"
-            extra = ["-preset", "fast", "-crf", "23"]
-            print("[OK] Using CPU encoding (libx264)")
-
-        ffmpeg_cmd = [
-            "ffmpeg",
-            "-y",
-            "-f", "rawvideo",
-            "-vcodec", "rawvideo",
-            "-pix_fmt", "bgr24",
-            "-s", f"{self.OUTPUT_WIDTH}x{self.OUTPUT_HEIGHT}",
-            "-r", str(fps),
-            "-i", "-",
-            "-c:v", codec,
-            *extra,
-            "-pix_fmt", "yuv420p",
-            output_path
-        ]
-
-        process = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
-
-        print("Processing frames...", end="", flush=True)
-
-        frame_count = 0
-        frame_times = []
+        # Create temporary video file for intermediate result
+        temp_video = tempfile.mktemp(suffix='.mp4')
 
         try:
+            # 🔥 Choose encoder (GPU if available)
+            if self.use_gpu and CUDA_AVAILABLE:
+                codec = "h264_nvenc"
+                v_params = {"preset": "p5", "b:v": "6M"}
+                print("[OK] Using NVIDIA GPU encoding (NVENC)")
+            else:
+                codec = "libx264"
+                v_params = {"preset": "fast", "crf": "23"}
+                print("[OK] Using CPU encoding (libx264)")
+
+            # Setup FFmpeg input for piped raw frames
+            video_stream = ffmpeg.input(
+                'pipe:',
+                format='rawvideo',
+                pix_fmt='bgr24',
+                s=f"{self.OUTPUT_WIDTH}x{self.OUTPUT_HEIGHT}",
+                r=str(fps)
+            )
+
+            # Setup output with audio from input_path if available
+            if has_audio_stream:
+                audio_stream = ffmpeg.input(input_path).audio
+                output = ffmpeg.output(
+                    video_stream,
+                    audio_stream,
+                    temp_video,
+                    vcodec=codec,
+                    acodec='aac',
+                    audio_bitrate='192k',
+                    pix_fmt='yuv420p',
+                    shortest=None,
+                    **v_params
+                )
+            else:
+                output = ffmpeg.output(
+                    video_stream,
+                    temp_video,
+                    vcodec=codec,
+                    pix_fmt='yuv420p',
+                    **v_params
+                )
+
+            # Start FFmpeg process
+            process = output.overwrite_output().run_async(pipe_stdin=True)
+
+            print("Processing frames...", end="", flush=True)
+
+            frame_count = 0
             while True:
                 ret, frame = cap.read()
                 if not ret:
@@ -681,8 +556,6 @@ class VerticalVideoConverter:
                 elif frame.shape[2] == 4:
                     frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
 
-                frame_start = time.time()
-
                 output_frame = self.composite_frame(
                     frame,
                     original_width,
@@ -691,9 +564,7 @@ class VerticalVideoConverter:
                     total_frames
                 )
 
-                frame_times.append(time.time() - frame_start)
-
-                # 🔥 Send frame to FFmpeg
+                # Write frame to FFmpeg pipe
                 process.stdin.write(output_frame.tobytes())
 
                 frame_count += 1
@@ -702,22 +573,22 @@ class VerticalVideoConverter:
                     percentage = (frame_count / total_frames) * 100
                     elapsed = time.time() - start_time
                     avg_fps = frame_count / elapsed if elapsed > 0 else 0
-
                     print(f"\r{frame_count}/{total_frames} ({percentage:.1f}%) | {avg_fps:.1f} FPS", end="", flush=True)
 
                     if progress_callback:
                         progress_callback(frame_count, total_frames, percentage)
 
-        except Exception as e:
-            print(f"\nError: {e}")
             cap.release()
             process.stdin.close()
             process.wait()
-            return False
 
-        cap.release()
-        process.stdin.close()
-        process.wait()
+        except Exception as e:
+            print(f"\nError: {e}")
+            return False
+        finally:
+            # cap.release() is called above, but if error happens earlier:
+            if cap.isOpened():
+                cap.release()
 
         elapsed = time.time() - start_time
         avg_fps = frame_count / elapsed if elapsed > 0 else 0
@@ -726,9 +597,18 @@ class VerticalVideoConverter:
         print(f"Frames: {frame_count}")
         print(f"Time: {elapsed:.1f}s")
         print(f"Speed: {avg_fps:.1f} FPS")
-        print(f"Saved: {output_path}")
+        print("Adding Hooks...")
+        hooked_output = output_path.replace(".mp4", "_hooked.mp4")
+        self.hook_pipeline.process(temp_video, hooked_output)
+        
+        # Cleanup temp video
+        if os.path.exists(temp_video):
+            os.remove(temp_video)
 
-        return True
+        print("\n\n✅ Done!")
+        print(f"Saved: {hooked_output}")
+
+        return hooked_output
 
 
 def main():
@@ -819,9 +699,7 @@ Examples:
     converter = VerticalVideoConverter(
         enable_zoom=args.zoom,
         enable_enhancement=args.enhance,
-        banner_text=args.text,
         blur_strength=blur_strength,
-        ttf_font=args.ttf,
         use_gpu=use_gpu
     )
 

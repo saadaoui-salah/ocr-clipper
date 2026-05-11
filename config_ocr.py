@@ -16,6 +16,7 @@ OCR_BACKEND = CONFIG['ocr']['backend']
 OCR_USE_GPU = CONFIG['ocr']['useGpu']
 OCR_LANGUAGES = ['en']
 OCR_CONFIDENCE_MIN = CONFIG['ocr']['confidenceThreshold']
+MIN_SCORE = CONFIG['ocr']['minKillScore']
 
 # ==============================================================================
 # KILL DETECTION SETTINGS
@@ -23,43 +24,23 @@ OCR_CONFIDENCE_MIN = CONFIG['ocr']['confidenceThreshold']
 SEQUENCE_PATTERNS = CONFIG['sequencePatterns']
 DETECTION_ZONES = CONFIG['detectionZones']
 MIN_KILL_SCORE = CONFIG['ocr']['minKillScore']
-TIME_BEFORE_KILL = CONFIG['ocr']['timeBeforeKill']
-TIME_AFTER_KILL = CONFIG['ocr']['timeAfterKill']
+TIME_BEFORE_FIRST_DETECTION = CONFIG['ocr']['timeBeforeKill']
+TIME_AFTER_LAST_DETECTION = CONFIG['ocr']['timeAfterKill']
 DETECTION_FPS = CONFIG['ocr']['detectionFps']
 FRAME_BATCH = CONFIG['ocr']['frameBatch']
 START_FRAME = CONFIG['ocr']['startFrame']
 END_FRAME = CONFIG['ocr']['endFrame']
+TEXT_LEAD_IN = 2.0
 # ==============================================================================
 # PREPROCESSING SETTINGS
 # ==============================================================================
 PREPROCESS_ADAPTIVE_CONTRAST = True
 CLAHE_CLIP_LIMIT = 2.0
 CLAHE_TILE_GRID = (8, 8)
-PREPROCESS_VARIANTS = [
-    "enhanced",
-    "adaptive_binary",
-    "contrast_stretched",
-    "denoised",
-    "morphed",
-]
-PREPROCESS_SMALL_TEXT_SCALE = 3
-MIN_SCORE = CONFIG['ocr']['minKillScore']
-TIME_BEFORE_FIRST_DETECTION = CONFIG['ocr']['timeBeforeKill']
-TIME_AFTER_LAST_DETECTION = CONFIG['ocr']['timeAfterKill']
+
 # ==============================================================================
 # REGION SCANNING SETTINGS
 # ==============================================================================
-ZONE_CONFIDENCE_THRESHOLDS = {
-    'top_right': 0.30,
-    'center': 0.35,
-    'top_center': 0.40,
-    'mid_left': 0.45,
-}
-
-SCAN_WINDOW_SIZE = (200, 50)
-SCAN_WINDOW_OVERLAP = 0.5
-SCAN_MOTION_THRESHOLD = 0.02
-SCAN_MOTION_PRIORITY_BOOST = 1.5
 
 # Killfeed region coordinates from config
 KILLFEED_REGION = [

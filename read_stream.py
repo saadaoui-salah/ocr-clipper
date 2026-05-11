@@ -79,7 +79,7 @@ def get_stream(folder_path: str = None) -> list:
         videos = [
             os.path.join(folder_path, f)
             for f in os.listdir(folder_path)
-            if f.endswith(".mp4") and os.path.isfile(os.path.join(folder_path, f))
+            if f.endswith(".mp4") or f.endswith(".mkv") and os.path.isfile(os.path.join(folder_path, f))
         ]
 
         # Sort by modification time (newest first)

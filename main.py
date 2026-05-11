@@ -4,7 +4,6 @@ import logging
 import sys
 from pathlib import Path
 from read_stream import download_stream, get_stream
-from split_to_chunks import split_video
 from config import LOG_LEVEL, LOG_FILE
 from ocr_pipeline import OCRBasedClipExtractor, BatchProcessor
 from colorful_logs import setup_colorful_logging, Colors, log_section, log_success, log_error, log_warning, log_info
@@ -34,6 +33,58 @@ root_logger.handlers.clear()
 # Ensure child module loggers propagate to a shared root handler
 for handler in logger.handlers:
     root_logger.addHandler(handler)
+
+
+def select_video_from_obs(obs_videos):
+    """
+    Display list of videos from OBS folder and allow user to select one.
+    
+    Args:
+        obs_videos: List of video paths
+    
+    Returns:
+        Selected video path or None if user cancels
+    """
+    if not obs_videos:
+        return None
+    
+    if len(obs_videos) == 1:
+        return obs_videos[0]
+    
+    logger.info(f"\n{Colors.BRIGHT_CYAN}Found {len(obs_videos)} video(s) in OBS folder:{Colors.RESET}\n")
+    
+    for i, video_path in enumerate(obs_videos, 1):
+        size_mb = os.path.getsize(video_path) / 1024 / 1024
+        mod_time = os.path.getmtime(video_path)
+        from datetime import datetime
+        mod_time_str = datetime.fromtimestamp(mod_time).strftime("%Y-%m-%d %H:%M:%S")
+        video_name = Path(video_path).name
+        
+        logger.info(
+            f"  {Colors.CYAN}[{i}]{Colors.RESET} {Colors.BLUE}{video_name}{Colors.RESET} "
+            f"({Colors.GREEN}{size_mb:.1f} MB{Colors.RESET}) - Modified: {Colors.YELLOW}{mod_time_str}{Colors.RESET}"
+        )
+    
+    logger.info("")
+    
+    while True:
+        try:
+            choice = input(f"{Colors.BRIGHT_YELLOW}Select video (1-{len(obs_videos)}) or 'q' to quit: {Colors.RESET}")
+            
+            if choice.lower() == 'q':
+                return None
+            
+            choice_idx = int(choice) - 1
+            if 0 <= choice_idx < len(obs_videos):
+                selected = obs_videos[choice_idx]
+                logger.info(f"\n{Colors.GREEN}Selected: {Path(selected).name}{Colors.RESET}\n")
+                return selected
+            else:
+                logger.warning(f"Invalid selection. Please choose between 1 and {len(obs_videos)}")
+        except ValueError:
+            logger.warning("Invalid input. Please enter a number or 'q'")
+        except KeyboardInterrupt:
+            return None
 
 
 def main():
@@ -84,6 +135,54 @@ def main():
         help="Force CPU-only processing (ignore GPU)",
     )
 
+    # Vertical Conversion Arguments
+    parser.add_argument(
+        "--vertical",
+        action="store_true",
+        help="Enable vertical conversion (9:16) for TikTok/Reels/Shorts",
+    )
+    parser.add_argument(
+        "--zoom",
+        action="store_true",
+        help="Enable gradual zoom-in effect during vertical conversion",
+    )
+    parser.add_argument(
+        "--enhance",
+        action="store_true",
+        help="Enable brightness/contrast enhancement during vertical conversion",
+    )
+    parser.add_argument(
+        "--blur",
+        type=int,
+        default=None,
+        help="Blur kernel size for background in vertical conversion (must be odd)",
+    )
+    parser.add_argument(
+        "--lut",
+        type=str,
+        default=None,
+        help="Name of the LUT to apply (without .cube extension)",
+    )
+
+    # Upload Arguments
+    parser.add_argument(
+        "--upload",
+        action="store_true",
+        help="Enable automated uploading and scheduling to Google Drive/YouTube/TikTok",
+    )
+    parser.add_argument(
+        "--upload-limit",
+        type=int,
+        default=10,
+        help="Maximum number of clips to upload/schedule (default: 10)",
+    )
+    parser.add_argument(
+        "--start-time",
+        type=str,
+        default=None,
+        help="ISO format start time for scheduling (YYYY-MM-DDTHH:MM:SS)",
+    )
+
     args = parser.parse_args()
 
     if args.verbose:
@@ -96,11 +195,14 @@ def main():
         # Step 1: Get video file
         video_path = None
         if args.use_obs:
-            log_info(logger, "🔍 Scanning OBS output folder for latest video...", Colors.CYAN)
+            log_info(logger, "🔍 Scanning OBS output folder for videos...", Colors.CYAN)
             obs_videos = get_stream()
             if obs_videos:
-                video_path = obs_videos[-1]  # Get latest
-                log_success(logger, f"OBS video found: {Colors.BLUE}{video_path}{Colors.RESET}")
+                video_path = select_video_from_obs(obs_videos)
+                if not video_path:
+                    log_warning(logger, "No video selected")
+                    return 1
+                log_success(logger, f"OBS video selected: {Colors.BLUE}{video_path}{Colors.RESET}")
             else:
                 log_error(logger, "No videos found in OBS output folder")
                 return 1
@@ -198,9 +300,77 @@ def main():
             )
         logger.info("")
 
+        # Step 4: Vertical Conversion
+        if args.vertical:
+            log_section(logger, "📱 CONVERTING CLIPS TO VERTICAL")
+            try:
+                from editing.vertical_video_converter import VerticalVideoConverter
+            except ImportError as e:
+                log_error(logger, f"Failed to import VerticalVideoConverter: {e}")
+                return 1
+
+            converter = VerticalVideoConverter(
+                enable_zoom=args.zoom,
+                enable_enhancement=args.enhance,
+                blur_strength=args.blur,
+                use_gpu=not args.no_gpu and args.gpu >= 0,
+                lut=args.lut
+            )
+
+            vertical_clips = []
+            for i, clip in enumerate(clips, 1):
+                clip_path = clip['path']
+                output_path = clip_path.replace(".mp4", "_vertical.mp4")
+                log_info(logger, f"[{i}/{len(clips)}] Converting {Path(clip_path).name}...", Colors.CYAN)
+                
+                try:
+                    hooked_path = converter.convert(clip_path, output_path)
+                    if hooked_path:
+                        vertical_clips.append(hooked_path)
+                        log_success(logger, f"Created: {Path(hooked_path).name}")
+                except Exception as e:
+                    log_error(logger, f"Failed to convert clip {clip_path}", str(e))
+
+            log_success(logger, f"Successfully converted {len(vertical_clips)} clips to vertical!")
+
+        # Step 5: Upload
+        if args.upload:
+            log_section(logger, "☁️ UPLOADING CLIPS")
+            try:
+                from upload_apis.uploader import MultiPlatformAutomation
+                from datetime import datetime, timedelta
+            except ImportError as e:
+                log_error(logger, f"Failed to import uploader: {e}")
+                return 1
+
+            # Determine start time for scheduling
+            if args.start_time:
+                try:
+                    # Try parsing ISO format
+                    start_time = datetime.fromisoformat(args.start_time)
+                except ValueError:
+                    log_error(logger, f"Invalid start time format: {args.start_time}. Use ISO format (YYYY-MM-DDTHH:MM:SS)")
+                    # Fallback to default
+                    start_time = datetime.utcnow() + timedelta(days=2)
+            else:
+                # Default to 2 days + 5 minutes from now
+                start_time = datetime.utcnow() + timedelta(minutes=5, days=2)
+
+            log_info(logger, f"Scheduling starting from: {Colors.YELLOW}{start_time.isoformat()}{Colors.RESET}")
+            
+            bot = MultiPlatformAutomation(upload_limit=args.upload_limit)
+            
+            # The uploader scans the 'clips' directory by default if we point it there
+            clips_dir = Path(video_path).parent / "clips"
+            if not clips_dir.exists():
+                log_error(logger, f"Clips directory not found: {clips_dir}")
+                return 1
+                
+            bot.run(str(clips_dir), start_time)
+
         log_section(logger, "✅ PIPELINE COMPLETE!")
         clips_dir = Path(video_path).parent / "clips"
-        logger.info(f"Clips saved to: {Colors.GREEN}{clips_dir}{Colors.RESET}")
+        logger.info(f"All processing finished. Clips: {Colors.GREEN}{clips_dir}{Colors.RESET}")
 
         return 0
 
