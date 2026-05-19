@@ -3,15 +3,32 @@ import argparse
 from pathlib import Path
 import ffmpeg
 from upload_apis.uploader import MultiPlatformAutomation
+from editing.color_grader import VideoLUTProcessor
 # 🔥 Windows temp fix
 os.environ["TMPDIR"] = "D:/ffmpeg_tmp"
 os.environ["TEMP"] = "D:/ffmpeg_tmp"
 os.environ["TMP"] = "D:/ffmpeg_tmp"
 
 
+class VideoTrimmer:
+    """
+    Class that accepts ffmpeg streams, ignores the first 5 seconds, and returns them.
+    """
+    def __init__(self, skip_sec: float = 5.0):
+        self.skip_sec = skip_sec
+
+    def trim(self, v_stream, a_stream):
+        """
+        Applies trim filters to video and audio streams.
+        """
+        v = v_stream.filter('trim', start=self.skip_sec).filter('setpts', 'PTS-STARTPTS')
+        a = a_stream.filter('atrim', start=self.skip_sec).filter('asetpts', 'PTS-STARTPTS')
+        return v, a
+
+
 class FFmpegVideoBuilder(MultiPlatformAutomation):
 
-    def __init__(self, input_folder, output_path, assets_folder):
+    def __init__(self, input_folder, output_path, assets_folder, lut: str = "AIW_MWIII_SuperSat_ShadowSeer"):
         self.input_folder = input_folder
         self.output_path = output_path
         self.assets_folder = assets_folder
@@ -31,6 +48,10 @@ class FFmpegVideoBuilder(MultiPlatformAutomation):
 
         # 🎬 PRE-ANIMATED ASSETS (IMPORTANT)
         self.kick = os.path.join(assets_folder, "combined_banners.mov")
+        
+        # Tools
+        self.lut_proc = VideoLUTProcessor(lut)
+        self.trimmer = VideoTrimmer(skip_sec=5.0)
 
     # -------------------------
     # FILE SCAN
@@ -41,35 +62,54 @@ class FFmpegVideoBuilder(MultiPlatformAutomation):
         return files
 
     # -------------------------
-    # CONCAT FAST
-    # -------------------------
-    def _create_concat(self, files):
-        path = os.path.join(self.temp_folder, "concat.txt")
-
-        with open(path, "w") as f:
-            for file in files:
-                f.write(f"file '{Path(file).resolve()}'\n")
-
-        return path
-
-    # -------------------------
-    # STEP 1: FAST JOIN (NO RE-ENCODE)
+    # STEP 1: JOIN WITH FILTERS (LUT + TRIM)
     # -------------------------
     def join_clips(self):
         files = self._get_files()
-        concat_file = self._create_concat(files)
+        
+        streams = []
+        target_w, target_h = 1920, 1080
+        
+        print(f"Processing {len(files)} clips for filtered join...")
+        
+        for f in files:
+            inp = ffmpeg.input(f)
+            
+            # 1. Apply LUT & Facecam (Video only)
+            v = self.lut_proc.apply_lut(inp.video)
+            
+            # 2. Trim first 5 seconds (Video + Audio)
+            v, a = self.trimmer.trim(v, inp.audio)
 
-        stream = ffmpeg.input(concat_file, format="concat", safe=0)
-
+            # 3. Normalize resolution (Scale + Padding to fit target while maintaining aspect ratio)
+            v = (
+                v
+                .filter('scale', target_w, target_h, force_original_aspect_ratio='decrease')
+                .filter('pad', target_w, target_h, '(ow-iw)/2', '(oh-ih)/2', color='black')
+                .filter('setsar', '1')
+            )
+            
+            # 🔥 IMPORTANT: Interleave [v1, a1, v2, a2, ...]
+            streams.append(v)
+            streams.append(a)
+            
+        # Concat Filter (Requires re-encode)
+        joined = ffmpeg.concat(*streams, v=1, a=1).node
+        
         out = ffmpeg.output(
-            stream,
+            joined[0], # video
+            joined[1], # audio
             self.temp_joined,
-            c="copy"
+            vcodec="h264_nvenc",
+            pix_fmt="yuv420p",
+            preset="p1", 
+            rc="vbr",
+            cq=23,
+            acodec="aac"
         )
 
-        ffmpeg.run(out, overwrite_output=True)
-
-        print("✔ Clips joined fast")
+        out.overwrite_output().run()
+        print("✔ Clips processed and joined")
 
     # -------------------------
     # STEP 2: FAST GPU RENDER + ANIMATED OVERLAYS
@@ -139,13 +179,15 @@ if __name__ == "__main__":
     parser.add_argument("--folder", required=True)
     parser.add_argument("--assets", required=True)
     parser.add_argument("--output", default="output.mp4")
+    parser.add_argument("--lut", default="AIW_MWIII_SuperSat_ShadowSeer")
 
     args = parser.parse_args()
 
     builder = FFmpegVideoBuilder(
         input_folder=args.folder,
         output_path=args.output,
-        assets_folder=args.assets
+        assets_folder=args.assets,
+        lut=args.lut
     )
 
     builder.build()

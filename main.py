@@ -163,19 +163,14 @@ def main():
         default=None,
         help="Name of the LUT to apply (without .cube extension)",
     )
+    parser.add_argument(
+        "--video-path",
+        type=str,
+        default=None,
+        help="Path to the video file to process (bypasses interactive OBS selection)",
+    )
 
-    # Upload Arguments
-    parser.add_argument(
-        "--upload",
-        action="store_true",
-        help="Enable automated uploading and scheduling to Google Drive/YouTube/TikTok",
-    )
-    parser.add_argument(
-        "--upload-limit",
-        type=int,
-        default=10,
-        help="Maximum number of clips to upload/schedule (default: 10)",
-    )
+    
     parser.add_argument(
         "--start-time",
         type=str,
@@ -194,7 +189,13 @@ def main():
     try:
         # Step 1: Get video file
         video_path = None
-        if args.use_obs:
+        if args.video_path:
+            video_path = args.video_path
+            if not Path(video_path).exists():
+                log_error(logger, f"Video file not found: {video_path}")
+                return 1
+            log_success(logger, f"Video selected via path: {Colors.BLUE}{video_path}{Colors.RESET}")
+        elif args.use_obs:
             log_info(logger, "🔍 Scanning OBS output folder for videos...", Colors.CYAN)
             obs_videos = get_stream()
             if obs_videos:
@@ -300,84 +301,13 @@ def main():
             )
         logger.info("")
 
-        # Step 4: Vertical Conversion
-        if args.vertical:
-            log_section(logger, "📱 CONVERTING CLIPS TO VERTICAL")
-            try:
-                from editing.vertical_video_converter import VerticalVideoConverter
-            except ImportError as e:
-                log_error(logger, f"Failed to import VerticalVideoConverter: {e}")
-                return 1
-
-            converter = VerticalVideoConverter(
-                enable_zoom=args.zoom,
-                enable_enhancement=args.enhance,
-                blur_strength=args.blur,
-                use_gpu=not args.no_gpu and args.gpu >= 0,
-                lut=args.lut
-            )
-
-            vertical_clips = []
-            for i, clip in enumerate(clips, 1):
-                clip_path = clip['path']
-                output_path = clip_path.replace(".mp4", "_vertical.mp4")
-                log_info(logger, f"[{i}/{len(clips)}] Converting {Path(clip_path).name}...", Colors.CYAN)
-                
-                try:
-                    hooked_path = converter.convert(clip_path, output_path)
-                    if hooked_path:
-                        vertical_clips.append(hooked_path)
-                        log_success(logger, f"Created: {Path(hooked_path).name}")
-                except Exception as e:
-                    log_error(logger, f"Failed to convert clip {clip_path}", str(e))
-
-            log_success(logger, f"Successfully converted {len(vertical_clips)} clips to vertical!")
-
-        # Step 5: Upload
-        if args.upload:
-            log_section(logger, "☁️ UPLOADING CLIPS")
-            try:
-                from upload_apis.uploader import MultiPlatformAutomation
-                from datetime import datetime, timedelta
-            except ImportError as e:
-                log_error(logger, f"Failed to import uploader: {e}")
-                return 1
-
-            # Determine start time for scheduling
-            if args.start_time:
-                try:
-                    # Try parsing ISO format
-                    start_time = datetime.fromisoformat(args.start_time)
-                except ValueError:
-                    log_error(logger, f"Invalid start time format: {args.start_time}. Use ISO format (YYYY-MM-DDTHH:MM:SS)")
-                    # Fallback to default
-                    start_time = datetime.utcnow() + timedelta(days=2)
-            else:
-                # Default to 2 days + 5 minutes from now
-                start_time = datetime.utcnow() + timedelta(minutes=5, days=2)
-
-            log_info(logger, f"Scheduling starting from: {Colors.YELLOW}{start_time.isoformat()}{Colors.RESET}")
-            
-            bot = MultiPlatformAutomation(upload_limit=args.upload_limit)
-            
-            # The uploader scans the 'clips' directory by default if we point it there
-            clips_dir = Path(video_path).parent / "clips"
-            if not clips_dir.exists():
-                log_error(logger, f"Clips directory not found: {clips_dir}")
-                return 1
-                
-            bot.run(str(clips_dir), start_time)
-
-        log_section(logger, "✅ PIPELINE COMPLETE!")
-        clips_dir = Path(video_path).parent / "clips"
-        logger.info(f"All processing finished. Clips: {Colors.GREEN}{clips_dir}{Colors.RESET}")
-
         return 0
 
     except KeyboardInterrupt:
         log_warning(logger, "⏹️  Pipeline interrupted by user")
         return 1
     except Exception as e:
+        print(e)
         log_error(logger, f"Unexpected error", str(e))
         return 1
 

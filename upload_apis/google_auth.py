@@ -2,10 +2,32 @@ import os
 import json
 import logging
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse, parse_qs
 import requests
+import webbrowser
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 logger = logging.getLogger(__name__)
+
+
+class OAuthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/html")
+        self.end_headers()
+
+        query_components = parse_qs(urlparse(self.path).query)
+        if "code" in query_components:
+            self.server.auth_code = query_components["code"][0]
+            self.wfile.write(b"<html><body style='font-family: sans-serif; text-align: center; padding-top: 50px;'>")
+            self.wfile.write(b"<h1>Authentication Successful!</h1>")
+            self.wfile.write(b"<p>You can now close this tab and return to the application.</p>")
+            self.wfile.write(b"</body></html>")
+        else:
+            self.wfile.write(b"Authentication failed! No code received.")
+
+    def log_message(self, format, *args):
+        return
 
 
 class GoogleAuth:
@@ -59,10 +81,10 @@ class GoogleAuth:
         with open(self.token_file, "w") as f:
             json.dump(data, f, indent=2)
 
-    def get_auth_url(self) -> str:
+    def get_auth_url(self, redirect_uri: str = "http://localhost") -> str:
         params = {
             "client_id": self.client_id,
-            "redirect_uri": "http://localhost",
+            "redirect_uri": redirect_uri,
             "response_type": "code",
             "scope": " ".join(self.scopes),
             "access_type": "offline",
@@ -71,7 +93,7 @@ class GoogleAuth:
 
         return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
 
-    def exchange_code(self, code: str):
+    def exchange_code(self, code: str, redirect_uri: str = "http://localhost"):
         token_url = "https://oauth2.googleapis.com/token"
 
         payload = {
@@ -79,7 +101,7 @@ class GoogleAuth:
             "client_secret": self.client_secret,
             "code": code,
             "grant_type": "authorization_code",
-            "redirect_uri": "http://localhost"
+            "redirect_uri": redirect_uri
         }
 
         resp = requests.post(token_url, data=payload)
@@ -93,10 +115,34 @@ class GoogleAuth:
 
         logger.info("OAuth setup complete!")
 
+    def authenticate(self):
+        port = 8080
+        redirect_uri = f"http://localhost:{port}"
+        auth_url = self.get_auth_url(redirect_uri=redirect_uri)
+
+        print(f"\n[AUTH] Opening browser for Google Authentication...")
+        print(f"[AUTH] URL: {auth_url}\n")
+        webbrowser.open(auth_url)
+
+        server = HTTPServer(("localhost", port), OAuthHandler)
+        server.auth_code = None
+        server.handle_request()
+
+        if server.auth_code:
+            self.exchange_code(server.auth_code, redirect_uri=redirect_uri)
+        else:
+            raise Exception("Failed to get authentication code.")
+
     def refresh_access_token(self) -> Optional[str]:
         if not self.refresh_token:
-            logger.error("No refresh token available. Run OAuth first.")
-            return None
+            logger.info("No refresh token available. Triggering automated authentication...")
+            try:
+                self.authenticate()
+                return self.access_token
+            except Exception as e:
+                logger.error(f"Automated authentication failed: {e}")
+                return None
+
         token_url = "https://oauth2.googleapis.com/token"
         payload = {
             "client_id": self.client_id,
@@ -120,11 +166,27 @@ class GoogleAuth:
             return self.access_token
 
         except Exception as e:
-            logger.error(f"Token refresh failed: {e}")
-            return None
+            logger.error(f"Token refresh failed: {e}. Attempting re-authentication...")
+            try:
+                self.authenticate()
+                return self.access_token
+            except Exception as auth_err:
+                logger.error(f"Re-authentication failed: {auth_err}")
+                return None
 
     def get_access_token(self) -> Optional[str]:
         if self.access_token:
             return self.access_token
 
         return self.refresh_access_token()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    auth = GoogleAuth()
+    print("Checking Google Authentication...")
+    token = auth.get_access_token()
+    if token:
+        print("\n[SUCCESS] Authentication is valid!")
+    else:
+        print("\n[ERROR] Authentication failed.")

@@ -20,16 +20,20 @@ class VideoLUTProcessor:
         Accepts an ffmpeg video stream object
         and returns processed ffmpeg stream.
         """
+        # Split the stream because it's used twice
+        split = video_stream.filter_multi_output('split')
+        main_stream = split[0]
+        face_stream = split[1]
 
-        # Apply LUT
+        # Apply LUT to the main branch
         graded_video = (
-            video_stream
+            main_stream
             .filter("lut3d", file=self.lut_path)
         )
 
-        # Circular facecam overlay
+        # Circular facecam overlay on the second branch
         face_overlay = (
-            video_stream
+            face_stream
             .filter(
                 "crop",
                 overlay_size,

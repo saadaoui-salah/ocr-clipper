@@ -35,7 +35,6 @@ from colorful_logs import (
     log_kill_event, log_batch_info
 )
 from editing.vertical_video_converter import VerticalVideoConverter
-from upload_apis.buffer_uploader import BufferUploader
 
 logger = logging.getLogger(__name__)
 
@@ -1030,10 +1029,9 @@ class FullScreenOCRKillDetector(UtilsCheck):
         self.skip_until = 0
         self.video_path = None
         self.validation_chain = ValidationChain()
-        self.buffer_uploader = None
         
         self._initialize_ocr()
-        self._init_buffer_uploader()
+
 
     def format_mmss(self, timestamp: float) -> str:
         minutes = int(timestamp // 60)
@@ -1055,9 +1053,7 @@ class FullScreenOCRKillDetector(UtilsCheck):
             
         return True
     
-    def _init_buffer_uploader(self):
-        self.buffer_uploader = BufferUploader()
-    
+
     def _initialize_ocr(self):
         """Initialize OCR engine with GPU support."""
         try:

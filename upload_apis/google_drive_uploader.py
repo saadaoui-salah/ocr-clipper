@@ -157,7 +157,10 @@ class GoogleDriveUploader:
         files = []
         for file in resp.json().get("files", []):
             file["drive_url"] = f"https://drive.google.com/uc?export=download&confirm=t&id={file['id']}"
-            file['title'] = Path(file['name']).stem
+            file_name = Path(file['name']).stem
+            if 'scheduled' in file_name:
+                continue
+            file['title'] = file_name
             files.append(file)
         return files
 
@@ -208,11 +211,11 @@ class GoogleDriveUploader:
         
         current_name = resp.json().get("name", "")
         
-        if "hooked" not in current_name:
-            logger.info(f"File already renamed or no 'hooked' in name: {current_name}")
+        if "hook" not in current_name:
+            logger.info(f"File already renamed or no 'hook' in name: {current_name}")
             return True
         
-        new_name = current_name.replace("hooked", "scheduled")
+        new_name = current_name.replace("hook", "scheduled")
         
         # Update the file name
         update_url = f"{self.base_url}/files/{file_id}"

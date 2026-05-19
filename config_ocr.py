@@ -6,7 +6,7 @@ import json
 # Load unified config from JSON file
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), 'clipper_config.json')
 
-with open(CONFIG_PATH, 'r') as f:
+with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
     CONFIG = json.load(f)
 
 # ==============================================================================

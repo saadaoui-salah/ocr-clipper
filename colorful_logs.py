@@ -100,6 +100,12 @@ def setup_colorful_logging(name=None, level=logging.INFO, log_file=None):
     Returns:
         Configured logger instance
     """
+    # Force stdout and stderr to use utf-8
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8')
+
     logger = logging.getLogger(name)
     logger.setLevel(level)
     logger.propagate = False
@@ -107,15 +113,8 @@ def setup_colorful_logging(name=None, level=logging.INFO, log_file=None):
     # Clear existing handlers
     logger.handlers.clear()
     
-    # Create a UTF-8 wrapped stdout to avoid Windows cp1252 encode errors
-    try:
-        import io
-        safe_stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace', line_buffering=True)
-    except Exception:
-        safe_stdout = sys.stdout
-
     # Console handler with colors (only for stdout)
-    console_handler = logging.StreamHandler(safe_stdout)
+    console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(level)
     
     # Colorful formatter for console

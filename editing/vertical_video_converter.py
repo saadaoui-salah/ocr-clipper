@@ -38,7 +38,6 @@ import json
 import tempfile
 import shutil
 import os
-from editing.hook import ViralHookVideoPipeline
 
 
 CUDA_AVAILABLE = cv2.cuda.getCudaEnabledDeviceCount() > 0
@@ -192,7 +191,6 @@ class VerticalVideoConverter(
         "main_video": {"height_ratio": 0.80, "max_width_ratio": 1},
         "blur": {"kernel_size": 100},
         "enhancement": {"brightness_factor": 1.1, "contrast_factor": 1.15},
-        "zoom": {"enabled": False, "start_scale": 1.0, "end_scale": 1.15},
         "codec": {"preferred": ["mp4v", "avc1", "X264", "XVID"]}
     }
 
@@ -209,7 +207,6 @@ class VerticalVideoConverter(
 
     def __init__(
         self,
-        enable_zoom: Optional[bool] = None,
         enable_enhancement: Optional[bool] = None,
         blur_strength: Optional[int] = None,
         use_gpu: Optional[bool] = None,
@@ -219,10 +216,8 @@ class VerticalVideoConverter(
         Initialize the converter with configuration options.
 
         Args:
-            enable_zoom: Whether to apply gradual zoom-in effect
             enable_enhancement: Whether to apply brightness/contrast enhancement
             blur_strength: Strength of the background blur (must be odd)
-            ttf_font: Path to custom TTF font file (requires Pillow)
             use_gpu: Whether to use GPU acceleration (auto-detected if None)
         """
         # Load defaults
@@ -246,16 +241,10 @@ class VerticalVideoConverter(
         self.BRIGHTNESS_FACTOR = enhancement_cfg.get("brightness_factor", 1.1)
         self.CONTRAST_FACTOR = enhancement_cfg.get("contrast_factor", 1.15)
 
-        zoom_cfg = config.get("zoom", {})
-        self.ZOOM_ENABLED_DEFAULT = zoom_cfg.get("enabled", False)
-        self.ZOOM_START_SCALE = zoom_cfg.get("start_scale", 1.0)
-        self.ZOOM_END_SCALE = zoom_cfg.get("end_scale", 1.15)
-
         codec_cfg = config.get("codec", {})
         self.CODEC_PREFERRED = codec_cfg.get("preferred", ["mp4v", "avc1", "X264", "XVID"])
 
         # Apply command-line overrides
-        self.enable_zoom = enable_zoom if enable_zoom is not None else self.ZOOM_ENABLED_DEFAULT
         self.enable_enhancement = enable_enhancement if enable_enhancement is not None else False
         blur_strength = blur_strength if blur_strength is not None else self.BLUR_KERNEL_SIZE_DEFAULT
 
@@ -276,7 +265,6 @@ class VerticalVideoConverter(
         # State variables
         self.total_frames = 0
         self.current_frame = 0
-        self.hook_pipeline = ViralHookVideoPipeline()
         super().__init__(overlay=overlay)
 
     def create_blurred_background(
@@ -313,142 +301,54 @@ class VerticalVideoConverter(
 
         return blurred
 
-    def apply_zoom_effect(
+    def apply_vertical_transform(
         self,
-        frame: np.ndarray,
-        frame_index: int,
-        total_frames: int
-    ) -> np.ndarray:
-        """Apply a gradual zoom-in effect over the video duration."""
-        if not self.enable_zoom or total_frames == 0:
-            return frame
+        video_stream: ffmpeg.nodes.FilterableStream,
+    ) -> ffmpeg.nodes.FilterableStream:
+        """
+        Accepts an ffmpeg video stream and returns a processed vertical stream
+        using pure FFmpeg filters (Blur, Scale, Overlay).
+        """
+        # Split the stream because it's used for background and foreground
+        split = video_stream.filter_multi_output('split')
+        bg_stream = split[0]
+        fg_stream = split[1]
 
-        # Calculate progress (0.0 to 1.0)
-        progress = frame_index / total_frames
-
-        # Calculate current zoom scale with smooth easing
-        smooth_progress = progress * progress * (3 - 2 * progress)
-        current_scale = self.ZOOM_START_SCALE + (self.ZOOM_END_SCALE - self.ZOOM_START_SCALE) * smooth_progress
-
-        h, w = frame.shape[:2]
-        center_x, center_y = w // 2, h // 2
-
-        # Calculate new dimensions
-        new_w = int(w / current_scale)
-        new_h = int(h / current_scale)
-
-        # Calculate crop coordinates
-        x_start = center_x - new_w // 2
-        y_start = center_y - new_h // 2
-
-        # Ensure we don't go out of bounds
-        x_start = max(0, min(x_start, w - new_w))
-        y_start = max(0, min(y_start, h - new_h))
-
-        # Crop and resize back to original size
-        cropped = frame[y_start:y_start + new_h, x_start:x_start + new_w]
-        zoomed = cv2.resize(cropped, (w, h), interpolation=cv2.INTER_CUBIC)
-
-        return zoomed
-
-    def apply_enhancement(self, frame: np.ndarray) -> np.ndarray:
-        """Apply brightness and contrast enhancement to make the video pop."""
-        if not self.enable_enhancement:
-            return frame
-
-        if self.gpu_converter:
-            return self.gpu_converter.apply_enhancement_gpu(
-                frame, self.BRIGHTNESS_FACTOR, self.CONTRAST_FACTOR
-            )
-
-        # CPU implementation
-        # Convert to float for calculation
-        enhanced = frame.astype(np.float32)
-
-        # Apply brightness and contrast
-        enhanced = enhanced * self.CONTRAST_FACTOR + (self.BRIGHTNESS_FACTOR - 1) * 127.5
-
-        # Clip to valid range and convert back
-        enhanced = np.clip(enhanced, 0, 255).astype(np.uint8)
-
-        return enhanced
-
-
-
-    def create_main_video_overlay(
-        self,
-        frame: np.ndarray,
-        original_width: int,
-        original_height: int
-    ) -> np.ndarray:
-        """Create the centered main video overlay, constrained to fit within output bounds."""
-        # Target height is 80% of output height
-        target_height = int(self.OUTPUT_HEIGHT * self.MAIN_VIDEO_HEIGHT_RATIO)
-
-        # Calculate scale to fit within target height
-        scale_height = target_height / original_height
-
-        # Calculate scale to fit within output width (with some margin)
-        max_width = int(self.OUTPUT_WIDTH * self.MAX_WIDTH_RATIO)
-        scale_width = max_width / original_width
-
-        # Use the smaller scale to ensure it fits within both constraints
-        scale = min(scale_height, scale_width)
-
-        # Calculate new dimensions maintaining aspect ratio
-        new_width = int(original_width * scale)
-        new_height = int(original_height * scale)
-
-        # Resize frame to new dimensions (GPU accelerated if available)
-        if self.gpu_converter:
-            return self.gpu_converter.resize_gpu(frame, (new_width, new_height))
-        else:
-            return cv2.resize(frame, (new_width, new_height), interpolation=cv2.INTER_CUBIC)
-
-    def composite_frame(
-        self,
-        frame: np.ndarray,
-        original_width: int,
-        original_height: int,
-        frame_index: int,
-        total_frames: int
-    ) -> np.ndarray:
-        """Composite a single frame into the vertical format."""
-        # Step 1: Create blurred background
-        background = self.create_blurred_background(frame)
-
-        # Step 2: Apply enhancement to main frame (optional)
-        enhanced_frame = self.apply_enhancement(frame)
-
-        # Step 3: Apply zoom effect (optional)
-        zoomed_frame = self.apply_zoom_effect(enhanced_frame, frame_index, total_frames)
-
-        # Step 4: Create main video overlay
-        main_video = self.create_main_video_overlay(
-            zoomed_frame, original_width, original_height
+        # 1. Background (blurred)
+        bg = (
+            bg_stream
+            .filter('scale', self.OUTPUT_WIDTH, self.OUTPUT_HEIGHT, force_original_aspect_ratio='increase')
+            .filter('crop', self.OUTPUT_WIDTH, self.OUTPUT_HEIGHT)
+            .filter('boxblur', luma_radius=self.blur_kernel_size[0]//2, luma_power=2)
         )
 
-        # Step 5: Calculate position to center the main video
-        main_h, main_w = main_video.shape[:2]
-        x_offset = (self.OUTPUT_WIDTH - main_w) // 2
-        y_offset = (self.OUTPUT_HEIGHT - main_h) // 2
+        # 2. Main Video (centered - fits width)
+        # We scale to fit the output width while maintaining aspect ratio
+        main_v = (
+            fg_stream
+            .filter('scale', self.OUTPUT_WIDTH, -1)
+        )
 
-        # Step 6: Place main video on background
-        output = background.copy()
-        output[y_offset:y_offset + main_h, x_offset:x_offset + main_w] = main_video
+        # 3. Enhancement
+        if self.enable_enhancement:
+            # eq filter: brightness -1.0 to 1.0 (default 0), contrast 0.0 to 10.0 (default 1)
+            main_v = main_v.filter('eq', brightness=self.BRIGHTNESS_FACTOR - 1.0, contrast=self.CONTRAST_FACTOR)
 
-        # Step 7: Add banner image using config
-        output = self.add_overlay(output)
+        # 4. Composite: Place main video on background
+        # (W-w)/2, (H-h)/2 centers it
+        combined = ffmpeg.overlay(bg, main_v, x='(W-w)/2', y='(H-h)/2')
 
-        return output
+        # 5. Banner Overlay
+        banner = ffmpeg.input(self.OVERLAY_PATH)
+        banner = banner.filter('scale', self.OVERLAY_WIDTH, self.OVERLAY_HEIGHT)
+        
+        # Determine position
+        x_pos = self.OVERLAY_X if self.OVERLAY_X is not None else 0
+        y_pos = self.OVERLAY_Y if self.OVERLAY_Y is not None else 0
+        
+        final = ffmpeg.overlay(combined, banner, x=x_pos, y=y_pos)
 
-    def has_audio(self, input_path: str) -> bool:
-        """Check if the input video has an audio stream."""
-        try:
-            probe = ffmpeg.probe(input_path)
-            return any(stream['codec_type'] == 'audio' for stream in probe['streams'])
-        except Exception:
-            return False
+        return final
 
     def convert(
         self,
@@ -491,9 +391,6 @@ class VerticalVideoConverter(
 
         self.total_frames = total_frames
 
-        # Create temporary video file for intermediate result
-        temp_video = tempfile.mktemp(suffix='.mp4')
-
         try:
             # 🔥 Choose encoder (GPU if available)
             if self.use_gpu and CUDA_AVAILABLE:
@@ -520,7 +417,7 @@ class VerticalVideoConverter(
                 output = ffmpeg.output(
                     video_stream,
                     audio_stream,
-                    temp_video,
+                    output_path,
                     vcodec=codec,
                     acodec='aac',
                     audio_bitrate='192k',
@@ -531,7 +428,7 @@ class VerticalVideoConverter(
             else:
                 output = ffmpeg.output(
                     video_stream,
-                    temp_video,
+                    output_path,
                     vcodec=codec,
                     pix_fmt='yuv420p',
                     **v_params
@@ -597,18 +494,10 @@ class VerticalVideoConverter(
         print(f"Frames: {frame_count}")
         print(f"Time: {elapsed:.1f}s")
         print(f"Speed: {avg_fps:.1f} FPS")
-        print("Adding Hooks...")
-        hooked_output = output_path.replace(".mp4", "_hooked.mp4")
-        self.hook_pipeline.process(temp_video, hooked_output)
-        
-        # Cleanup temp video
-        if os.path.exists(temp_video):
-            os.remove(temp_video)
+        print(f"Saved: {output_path}")
 
-        print("\n\n✅ Done!")
-        print(f"Saved: {hooked_output}")
+        return output_path
 
-        return hooked_output
 
 
 def main():

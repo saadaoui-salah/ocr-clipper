@@ -7,8 +7,8 @@
     "confidenceThreshold": 0.7,
     "scanInterval": 1,
     "preKillBuffer": 5,
-    "startFrame":0,
-    "endFrame":0,
+    "startFrame": 0,
+    "endFrame": 0,
     "postKillBuffer": 3,
     "debugMode": false,
     "killfeedRegion": {

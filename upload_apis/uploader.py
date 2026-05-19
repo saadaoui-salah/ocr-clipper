@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 from datetime import datetime, timedelta
 from typing import List, Dict
@@ -18,9 +19,10 @@ class MultiPlatformAutomation:
         self.upload_limit = upload_limit
 
         self.upload_linit = None  # set to int to limit number of uploads per run
+        self.data = json.load(open('./assets/hooks.json','r', encoding='utf-8'))
 
         self.spacing = {
-            "youtube": int(24/4),
+            "youtube": int(24/3),
             "instagram": int(24/2),
             "tiktok": int(24/2),
         }
@@ -137,7 +139,7 @@ class MultiPlatformAutomation:
 
     def schedule(self, clips, start_time=None):
         if start_time is None:
-            start_time = datetime.utcnow() + timedelta(days=1)
+            start_time = datetime.utcnow() + timedelta(hours=1)
 
         # Filter to only schedule files that don't have 'scheduled' in the name
         clips = [clip for clip in clips if "scheduled" not in clip["title"]]
@@ -167,36 +169,41 @@ class MultiPlatformAutomation:
        
 
             due_at = slot.isoformat() + "Z"
-
+            title = random.choice(self.data["titles"])
             res = self.buffer.upload_to_youtube(
                 media_url=clip["drive_url"],
-                title="Call Of Duty Kills",
+                title=title,
                 due_at=due_at
             )
 
             res = self.buffer.upload_to_instagram(
                 media_url=clip["drive_url"],
-                description="Call Of Duty Kills",
+                description=title,
                 due_at=due_at
             )
 
             res = self.buffer.upload_to_tiktok(
                 media_url=clip["drive_url"],
-                title="Call Of Duty Kills",
+                title=title,
                 due_at=due_at
             )
             if res.status_code != 200:
                 print(f"[ERROR] Failed to schedule {clip['title']} on Buffer: {res.text}")
                 continue
+            else:
+                print(f"[SCHEDULED] {clip['title']} at {due_at}")
             # Rename the file in Drive after scheduling
-            self.drive.rename_file_to_scheduled(clip["id"])
-
+            try:
+                self.drive.rename_file_to_scheduled(clip.get("id"))
+            except Exception as e:
+                print(clip)
             results.append({
                 "due_at": due_at,
                 "response": res,
                 'clip': clip
             })
-        json.dump(results, open('uploaded.json','w'))
+        with open('uploaded.json', 'w', encoding='utf-8') as f:
+            json.dump(results, f, ensure_ascii=False, indent=4)
         return results
 
     # -----------------------------
@@ -221,7 +228,7 @@ class MultiPlatformAutomation:
     # FULL PIPELINE
     # -----------------------------
 
-    def run(self, folder_path: str, start_time: datetime = None):
+    def run(self, folder_path: str, start_time: datetime = None, delete=False):
         print("[INFO] Scanning folder...")
         clips = self.scan_folder(folder_path)
 
@@ -229,17 +236,18 @@ class MultiPlatformAutomation:
 
         print("[INFO] fetching drive clips")
         drive_clips = self.drive.fetch_all_files()
+        print(f"{len(drive_clips)} Shorts not scheduled")
         drive_files_names = [clip['name'] for clip in drive_clips ]
         to_upload_clips = [ clip for clip in clips if Path(clip['file_path']).name not in drive_files_names ]
-        #drive_clips_ids = [clip['id'] for clip in drive_clips]
-        #for dr in drive_clips_ids:
-        #    self.drive.delete_file(dr)
-        #return
+        drive_clips_ids = [clip['id'] for clip in drive_clips]
+        if delete:
+            for dr in drive_clips_ids:
+                self.drive.delete_file(dr)
         if to_upload_clips:
             print(f"[INFO] {len(to_upload_clips)} clips to upload")
             drive_clips = self.upload_to_drive(to_upload_clips)
         
-        results = self.schedule(drive_clips[10:], start_time)
+        results = self.schedule(drive_clips, start_time)
 
         print("[INFO] Moving files to uploaded folder...")
 
@@ -253,4 +261,26 @@ class MultiPlatformAutomation:
         return results
 
 
-#ffmpeg -i "clips_with_hooks\hook_repeat_20260506_182933.mp4" -filter_complex "[0:v]lut3d=./assets/luts/AIW_Caldera_CodakV4.cube[graded];[0:v]format=rgba,crop=400:400:in_w-410:in_h-400,geq='p(X,Y)':a='if(lte(hypot(X-200,Y-200),200),255,0)'[face];[graded][face]overlay=W-410:H-400" -c:a copy output_neon.mp4
+def main():
+    parser = argparse.ArgumentParser(description="Multi-platform clip upload and scheduling automation.")
+    parser.add_argument("--folder", required=True, help="Path to the folder containing clips to upload.")
+    parser.add_argument("--limit", type=int, default=None, help="Limit the number of clips to upload.")
+    parser.add_argument("--start-time", type=str, default=None, help="ISO format start time for scheduling (YYYY-MM-DDTHH:MM:SS).")
+    parser.add_argument("--delete", action="store_true", help="Delete existing files in the Drive folder before uploading.")
+
+    args = parser.parse_args()
+
+    start_time = None
+    if args.start_time:
+        try:
+            start_time = datetime.fromisoformat(args.start_time)
+        except ValueError:
+            print(f"[ERROR] Invalid start-time format. Use YYYY-MM-DDTHH:MM:SS")
+            return
+
+    automation = MultiPlatformAutomation(upload_limit=args.limit)
+    automation.run(folder_path=args.folder, start_time=start_time, delete=args.delete)
+
+
+if __name__ == "__main__":
+    main()

@@ -27,7 +27,7 @@ class ProductionVoiceSystem:
 
         self.default_rate = None
         self.max_retries = 3
-        self.data = json.load(open('./editing/hooks.json','r'))
+        self.data = json.load(open('./assets/hooks.json','r'))
     # ---------------------------
     # CLEAN TEXT (IMPORTANT)
     # ---------------------------
@@ -51,7 +51,7 @@ class ProductionVoiceSystem:
     # MAIN GENERATE FUNCTION
     # ---------------------------
     def generate(self, output_path: str):
-        text = "Every thing changed is seconds ... " #random.choice(self.data["hooks"])
+        text = random.choice(self.data["hooks"])
         text = self.clean_text(text)
 
         last_error = None
@@ -103,7 +103,6 @@ class ViralHookVideoPipeline(ProductionVoiceSystem):
 
     def __init__(self):
         self.whisper_model = whisper.load_model("base")
-        self.lut = "AIW_Caldera_CodakV4"
         super().__init__()
 
 
@@ -270,6 +269,44 @@ Style: Default,Bebas Neue,58,&H00FFFFFF,&H00000000,&H00000000,&H64000000,-1,0,0,
     # ---------------------------
     # 6. FULL PIPELINE
     # ---------------------------
+    def apply_hook(self, video_stream, audio_stream=None, input_name="clip"):
+        """
+        Accepts ffmpeg video and audio streams, returns processed streams and temp files for cleanup.
+        """
+        print(f"[{input_name}] [1/3] Generating voice...")
+        audio_path = f"temp_hook_{input_name}.mp3"
+        self.generate(audio_path)
+
+        print(f"[{input_name}] [2/3] Extracting word timings...")
+        words = self.get_word_timings(audio_path)
+
+        print(f"[{input_name}] [3/3] Building captions...")
+        ass_file = f"subs_{input_name}.ass"
+        self.build_ass(words, output_file=ass_file)
+
+        # Input voice audio as a stream
+        voice_audio_stream = ffmpeg.input(audio_path).audio
+
+        # Mix audio: Voice + Gameplay (if exists)
+        if audio_stream:
+            mixed_audio = ffmpeg.filter(
+                [voice_audio_stream, audio_stream],
+                'amix',
+                inputs=2,
+                duration='longest'
+            )
+        else:
+            mixed_audio = voice_audio_stream
+
+        # Burn Subtitles into video stream
+        v_final = video_stream.filter(
+            'subtitles',
+            filename=ass_file,
+            force_style='Fontsize=52,Outline=2,Shadow=1'
+        )
+
+        return v_final, mixed_audio, [audio_path, ass_file]
+
     def process(self, video_path, output_path):
 
         print("[1/4] Generating voice...")
